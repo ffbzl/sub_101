@@ -10,6 +10,11 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["numpy>=1.24.1"]
 
+[project.optional-dependencies]
+# Only scripts/fetch_and_build.py needs pyarrow, to read the two public freezer
+# Parquet extracts. Runtime imports, tests and the installed wheel do not.
+build = ["pyarrow>=19"]
+
 [project.scripts]
 lab-data-acquisition-debug = "data_acquisition.debug_tool:main"
 

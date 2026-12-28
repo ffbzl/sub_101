@@ -12,7 +12,7 @@ import numpy as np
 GROUP_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(GROUP_ROOT / "src"))
 
-from data_acquisition import DatasetCatalog, default_dataset_dir  # noqa: E402
+from data_acquisition import DatasetCatalog, __version__, default_dataset_dir  # noqa: E402
 from data_acquisition.coarse import (  # noqa: E402
     expected_header,
     file_sha256,
@@ -30,26 +30,40 @@ class DatasetContractTests(unittest.TestCase):
             profile_id: cls.catalog.prepare(profile_id) for profile_id in cls.profiles
         }
 
-    def test_three_profiles_with_lab_first_and_one_general_machinery(self) -> None:
+    def test_five_profiles_with_four_lab_devices_and_one_general_machinery(self) -> None:
         self.assertEqual(
             set(self.profiles),
             {
                 "lab_batch_distillation",
                 "lab_circulation_loop_skab",
                 "general_hydraulic_test_rig",
+                "lab_ult_freezer_806016",
+                "lab_ult_freezer_806269",
             },
         )
         classes = [item.equipment_class for item in self.profiles.values()]
-        self.assertEqual(classes.count("laboratory_equipment"), 2)
+        self.assertEqual(classes.count("laboratory_equipment"), 4)
         self.assertEqual(classes.count("general_machinery"), 1)
-        self.assertEqual(len({item.signature for item in self.profiles.values()}), 3)
+        self.assertEqual(len({item.signature for item in self.profiles.values()}), 5)
         self.assertTrue(all(item.signature for item in self.profiles.values()))
+
+    def test_public_version_stays_compatible_with_frontend_and_work_order(self) -> None:
+        # Both adjacent groups assert the read-only dependency version 0.1.0.
+        # Adding pre-saved profiles is a catalog-revision change, not an API bump.
+        self.assertEqual(__version__, "0.1.0")
+        import json
+
+        manifest = json.loads((default_dataset_dir() / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["catalog_revision"], "2026-12-28")
+        self.assertEqual(len(manifest["profiles"]), 5)
 
     def test_profile_dimensions_and_channels(self) -> None:
         expected = {
             "lab_batch_distillation": (18, 72, 60, 30),
             "lab_circulation_loop_skab": (8, 32, 60, 30),
             "general_hydraulic_test_rig": (34, 136, 8, 4),
+            "lab_ult_freezer_806016": (16, 64, 30, 10),
+            "lab_ult_freezer_806269": (16, 64, 30, 10),
         }
         for profile_id, (n_channels, dim, window, stride) in expected.items():
             profile = self.profiles[profile_id]
@@ -97,6 +111,8 @@ class DatasetContractTests(unittest.TestCase):
             "lab_batch_distillation": (453, 30),
             "lab_circulation_loop_skab": (334, 11),
             "general_hydraulic_test_rig": (550, 0),
+            "lab_ult_freezer_806016": (1454, 25),
+            "lab_ult_freezer_806269": (2637, 72),
         }
         for profile_id, (normal, anomaly) in expected.items():
             prepared = self.prepared[profile_id]
@@ -192,7 +208,7 @@ class DatasetContractTests(unittest.TestCase):
             self.assertTrue(str(source.get("url", "")).startswith("http"))
             self.assertIn(source.get("license"), {"CC-BY-4.0", "GPL-3.0"})
             self.assertTrue(source.get("license_url"))
-            self.assertEqual(source.get("accessed_on"), "2026-12-25")
+            self.assertIn(source.get("accessed_on"), {"2026-12-25", "2026-12-28"})
             self.assertTrue(profile.provenance_summary)
             self.assertTrue(source.get("authors"))
         self.assertTrue(
@@ -222,6 +238,50 @@ class DatasetContractTests(unittest.TestCase):
             self.profiles["general_hydraulic_test_rig"].coarse_sha256,
             "2048b3a2a8f29ddafeaee2e0e7b4c8a48e04d116e93bc3100085ca864cc8e39d",
         )
+        self.assertEqual(
+            self.profiles["lab_ult_freezer_806016"].coarse_sha256,
+            "88bddfa1296df8e74efc91674b426e41ad156a0f979b93f51a06dd88b640d11e",
+        )
+        self.assertEqual(
+            self.profiles["lab_ult_freezer_806269"].coarse_sha256,
+            "7df82b443113ced808abc484e11edcd0795e70f9b2c9d294ee5a6a1bf9fc7a05",
+        )
+
+    def test_two_ultra_low_temperature_freezers_are_distinct_real_devices(self) -> None:
+        first = self.profiles["lab_ult_freezer_806016"]
+        second = self.profiles["lab_ult_freezer_806269"]
+        self.assertEqual(first.equipment_class, "laboratory_equipment")
+        self.assertEqual(second.equipment_class, "laboratory_equipment")
+        self.assertEqual(first.source["device_id"], "806016")
+        self.assertEqual(second.source["device_id"], "806269")
+        self.assertNotEqual(first.source["device_id"], second.source["device_id"])
+        self.assertNotEqual(first.signature, second.signature)
+        self.assertNotEqual(first.coarse_sha256, second.coarse_sha256)
+        self.assertEqual(first.source["commit"], second.source["commit"])
+        self.assertEqual(
+            first.source["commit"], "6dbfd3c3004a1669774fa7ddcc459a9342ed1795"
+        )
+        self.assertEqual(first.source["license"], "CC-BY-4.0")
+        self.assertEqual(second.source["license"], "CC-BY-4.0")
+        self.assertEqual(first.source["original_dataset_license"], "CC0-1.0")
+        self.assertEqual(
+            first.source["original_dataset_doi"], "10.6084/m9.figshare.24033324.v1"
+        )
+        self.assertIn("Huang et al. 2023", first.provenance_summary)
+        self.assertIn("rtd>-60", first.provenance_summary)
+        self.assertIn("fit_ok", first.provenance_summary)
+        for profile in (first, second):
+            names = [channel.name for channel in profile.channels]
+            self.assertEqual(len(names), 16)
+            self.assertIn("rtd", names)
+            self.assertIn("alarm", names)
+            self.assertNotIn("fit_ok", names)  # label helper must not leak as a feature
+            self.assertEqual(
+                self.prepared[profile.profile_id].schema.feature_dim, 64
+            )
+            self.assertGreater(len(self.prepared[profile.profile_id].anomaly_samples), 0)
+            self.assertGreater(len(profile.runs), 1)
+            self.assertTrue(all(run.role == "mixed" for run in profile.runs))
 
 
 if __name__ == "__main__":

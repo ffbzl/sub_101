@@ -6,8 +6,10 @@ import {
   eventsToCsv,
   firstPrediction,
   formatPercent,
+  formatRemainingSeconds,
   formatScore,
   predictionPoints,
+  promotionModeLabel,
   summarizeEvents,
 } from "../web/js/utils.js";
 
@@ -111,6 +113,20 @@ test("formatting and escaping helpers keep raw score semantics", () => {
   assert.equal(formatScore(null), "—");
   assert.equal(formatPercent(0.1, 2), "10.00%");
   assert.equal(escapeHtml('<script a="x">&\''), "&lt;script a=&quot;x&quot;&gt;&amp;&#39;");
+});
+
+test("promotion and feedback countdown helpers keep time semantics clear", () => {
+  assert.equal(formatRemainingSeconds(86400), "1 天 0 小时");
+  assert.equal(formatRemainingSeconds(86399.9), "23 小时 59 分");
+  assert.equal(formatRemainingSeconds(90061), "1 天 1 小时");
+  assert.equal(formatRemainingSeconds(59), "59 秒");
+  assert.equal(formatRemainingSeconds(0), "少于 1 秒");
+  assert.equal(formatRemainingSeconds(null), "—");
+  assert.equal(formatRemainingSeconds(-1), "—");
+  assert.equal(promotionModeLabel("manual"), "管理员手动转正");
+  assert.equal(promotionModeLabel("auto_24h"), "24 小时自动转正");
+  assert.equal(promotionModeLabel("legacy"), "旧版成果");
+  assert.equal(promotionModeLabel(null), "—");
 });
 
 test("chart renderers draw raw score, per-point threshold and safe empty states", () => {

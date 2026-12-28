@@ -1,6 +1,6 @@
 # 数据获取模块（data_acquisition）
 
-> **资产归属**：数据获取小组；**版本** `0.1.0`；**最近验证**：2026-12-25。  
+> **资产归属**：数据获取小组；**版本** `0.1.0`；**最近验证**：2026-12-28（数据集目录修订）。
 > **唯一写入边界**：`groups/data_acquisition/**`。`groups/model_layer/**` 只读，只通过其公开 API 调用。  
 > **相关文档**：[数据集来源核验](docs/DATASET_SOURCES.md) · [对接说明](docs/INTEGRATION.md) · [开发调试工具](docs/DEBUG_TOOL.md) · [自审计](docs/SELF_AUDIT.md) · [资产清单](ASSET_MANIFEST.json)
 
@@ -88,7 +88,7 @@ source_run, seq, timestamp, <manifest 中的通道 1..n>, label
 
 - `source_run` 变化即实验/运行边界；窗口**不跨 run**。`seq` 在每个 run 内从 0 连续递增，表示源文件行序。
 - `timestamp` 仅用于追溯展示；原始数据无时间戳时为空串，不伪造时间。
-- `label`：`0`=源标注正常，`1`=源标注异常，空白=未标注/不可观测/不作二值判定。标签不发送给模型。
+- `label`：`0`=粗快照正常标签（源正常，或按 profile 明示规则派生的正常态），`1`=粗快照异常标签（源异常，或按 profile 明示规则派生的可观测异常态），空白=未标注/不可观测/不作二值判定。各 profile 的具体标签来源见其 `provenance_summary` 与来源文档；标签不发送给模型。
 - 通道含义、单位、选择/编辑说明在 [`datasets/manifest.json`](src/data_acquisition/datasets/manifest.json) 与 [`docs/DATASET_SOURCES.md`](docs/DATASET_SOURCES.md)。
 
 ### 3.2 窗口与特征
@@ -99,18 +99,21 @@ source_run, seq, timestamp, <manifest 中的通道 1..n>, label
 - 发送给模型层的是 `float64` 有限矩阵 `(1, d)`：每次一条样本。`d = 通道数 × 4`。**不传 label、时间戳、run id**，这些只在事件元数据里用于追溯。
 - 缺失处理：读取粗表时按 run/通道处理短缺失（线性内插；边界取最近有效值；长度超过 `max_missing_gap` 则显式报错）。成品快照无缺失。
 
-### 3.3 已打包的三个预保存数据配置
+### 3.3 已打包的五个预保存数据配置
 
 | `profile_id` | 设备性质 | 设备签名 | 粗通道 → 特征维数 | 窗口/步长 | 基线窗口 | 源异常窗口 | 立刻异常注入来源 |
 |---|---|---|---:|---:|---:|---:|---|
 | `lab_batch_distillation` | 实验室设备：实验室级间歇精馏装置 | `实验室设备-间歇精馏装置-M202210` | 18 → 72 | 60 / 30 | 453 | 30 | `source_anomaly`（源标注的完整异常窗） |
 | `lab_circulation_loop_skab` | 实验室设备：SKAB 实验室循环泵试验台（泵、回路、阀） | `实验室循环泵试验台-SKAB` | 8 → 32 | 60 / 30 | 334 | 11 | `source_anomaly`（`anomaly=1` 的完整异常窗） |
 | `general_hydraulic_test_rig` | **泛机械设备**：UCI 液压试验台（仅此一份为泛机械设备） | `通用液压试验台-UCI` | 34 → 136 | 8 / 4 | 550 | 0 | `synthetic_feature_shift`（合成特征扰动） |
+| `lab_ult_freezer_806016` | 实验室设备：Revco 超低温冰箱（独立物理设备 806016，历史运行数据） | `实验室超低温冰箱-Revco-806016` | 16 → 64 | 30 / 10 | 1454 | 25 | `source_anomaly`（派生温升标签的完整异常窗） |
+| `lab_ult_freezer_806269` | 实验室设备：Revco 超低温冰箱（独立物理设备 806269，历史运行数据） | `实验室超低温冰箱-Revco-806269` | 16 → 64 | 30 / 10 | 2637 | 72 | `source_anomaly`（派生温升标签的完整异常窗） |
 
 说明：
 
-- 前两份是实验室设备属性；第三份是明确标注为泛机械设备的无标签参考分布，不冒充实验室台式仪器。三份中仅一份泛机械设备。
+- 前四份是实验室设备属性（其中最后两份来自同型号的**两台独立物理冰箱** 806016 / 806269，各有独立历史记录与独立签名）；第三份液压试验台是明确标注为泛机械设备的无标签参考分布，不冒充实验室台式仪器。五份中仅一份泛机械设备。
 - 液压数据的全部 2205 个循环在源数据中包含叠加的渐进部件退化，本模块**不把它二值化为正常/异常**，窗口只作无标签参考分布，因此该 profile 的“基线窗口 550”不等于 550 个已证明健康窗口。
+- 两台冰箱的数据来自公开仓库的两份实物提取文件（每台约 1 分钟一条）；本模块取固定时间片并按 5 分钟块降采样。**派生标签**：块内任一分钟 `rtd > -60°C`（源分析将腔体温度高于 −60°C 视为 out-of-regime / warm）→ `1`；块内所有分钟源清洗标志 `fit_ok=True` → `0`；其余 → 空。`fit_ok` 只用于该标签判定，**不是模型通道**；通道里的 `alarm` 是冷柜自身报警文本计数，并非维修报告故障标签。两台冰箱的源提取不含维修故障表，因此这里的异常标签是可观测温升/越界候选，不是官方故障金标准。
 - 无源异常窗的 profile，`inject-anomaly` 会取一个基线窗口并在标准化特征空间对随机约一半特征施加 `±[6.8, 9.2]` 的偏移（默认 `synthetic_sigma=8.0` 的 0.85–1.15 倍），事件 `provenance` 明确为 `synthetic_feature_shift`、`source_label=null`。这是调试通路的压力向量，**不是真实故障标注**。
 - 正常样本按有放回均匀随机抽样，随机源为 `random.Random(seed)`；同一 `seed` 可复现。相同样本可在不同时刻再次被抽到。
 
@@ -178,6 +181,13 @@ client.shutdown()
 | `ControlClient` | 访问回环 JSON 控制面的标准库客户端；`launch_background` / `stop_background` 管后台进程 |
 | `SampleEvent` | 每次尝试输入的 JSON 事件：触发方式、来源窗口、输入类型、provenance、模型原始结果或明确错误 |
 
+### 4.5 与当前项目模块的兼容性（2026-12-28 变更核对）
+
+- 前端 `0.2.0` 的数据获取宿主只通过公开 `DatasetCatalog` / `AcquisitionEngine` 嵌入使用本模块，`GET /api/profiles` 会动态返回清单全部 profile；`web/js/pages/datasets.js` 把返回结果渲染为卡片，`acquisition.js` 把全部 profile 填入设备类型下拉框。因此**新启动/重启前端宿主后**，新增的两台超低温冰箱会随 `start-device` / 前端页面自动可用，无需前端改代码或新增接口。注意前端网关把首次成功读取的 profiles 放在进程内 `_profiles_cache`；本机在本次变更前已运行的前端进程只缓存旧 3 项，需重启该前端进程（不是仅刷新页面）才会读取 5 项，后台已运行的独立数据获取服务同理需重启以重新加载目录。
+- 工单与维修模块 `0.1.0` 按事件里的设备签名/模型结果消费数据；新增独立设备签名不需要新接口。工作流中 `training`/`error` 事件仍会被忽略，不会伪造告警。
+- 前端 0.2.0 与工单 0.1.0 的集成测试都精确断言 `data_acquisition.__version__ == "0.1.0"`。本次为兼容这些只读依赖，**公开 API 版本保持 `0.1.0` 不变**，只提升数据目录修订号（见 `manifest.json` 的 `catalog_revision`）；本组测试显式锁定该约定。
+- **需前端组跟进的只读冲突**：前端 `datasets.js` 的静态横幅仍写“三份预保存配置”，其 README/USER_GUIDE 也写三份；这是前端资产（本组不修改）。`/api/profiles` 的卡片数为动态 5，前端重新构建/刷新页面即可显示新增设备，但静态横幅文字需前端组更新。
+
 ## 5. 后台运行与安全边界
 
 - 控制面只绑定回环地址（默认 `127.0.0.1:8765`；`--port 0` 由系统分配并在 `service.json` 中记录实际端口）。**没有生产鉴权**，不得将端口暴露到外网；权限/角色由用户前端及上层后端负责。
@@ -194,7 +204,7 @@ Set-Location 'E:\sub_101\groups\data_acquisition'
 & 'C:\Users\ffbzl\miniconda3\python.exe' -X utf8 -m unittest discover -s tests -v
 ```
 
-2026-12-25 自审计：**45 tests passed**（约 17 秒），含真实模型层 `0.1.1` / sklearn `1.9.1` 的训练→转正→预测、独立后台进程/CLI/回环控制客户端全流程。详见 [`docs/SELF_AUDIT.md`](docs/SELF_AUDIT.md)。
+2026-12-28 复验：**48 tests passed**（最终运行 13.1 秒），新增两台超低温冰箱的格式/总量/标签防泄漏断言和真实模型层接线；原有精馏/SKAB/液压及后台进程/CLI 回归仍通过。详见 [`docs/SELF_AUDIT.md`](docs/SELF_AUDIT.md)。
 
 重建粗数据（仅开发时联网；缓存目录放在仓库外；脚本会校验来源 SHA-256）：
 
@@ -202,14 +212,17 @@ Set-Location 'E:\sub_101\groups\data_acquisition'
 & 'C:\Users\ffbzl\miniconda3\python.exe' -X utf8 scripts/fetch_and_build.py --cache-dir (Join-Path $env:TEMP 'lab-monitor-dataset-cache')
 ```
 
+构建机需额外安装可选依赖 `pyarrow` 才能读取两台冰箱的 Parquet 公开提取（运行包不需要 pyarrow；本次在仓库外使用 pyarrow 27.0.0 验证）。`manifest.json` 固定来源 commit 与逐文件 SHA-256。
+
 ## 7. 已知限制
 
-- 只打包了三份**固定子集**用于开发联调：精馏运行阶段操作点 014、SKAB 的 `anomaly-free` + `valve1/0`、UCI 液压全部循环的汇总；不是完整基准评测，也不代表最终生产设备分布。
-- 两个有标签 profile 的检测效果只是同源数据上的接线自检，不是独立验证；`contamination=0.05` 会使基线中约 5% 样本被标为异常，这是模型层阈值语义，不是本模块评测指标。
+- 只打包了五份**固定子集**用于开发联调：精馏运行阶段操作点 014、SKAB 的 `anomaly-free` + `valve1/0`、UCI 液压全部循环的汇总，以及两台 ULT 冰箱各一段 5 分钟块时序；不是完整基准评测，也不代表最终生产设备分布。
+- 有标签 profile 的检测效果只是同源数据上的接线自检，不是独立验证；`contamination=0.05` 会使基线中约 5% 样本被标为异常，这是模型层阈值语义，不是本模块评测指标。
 - `inject-anomaly` 不保证模型一定判为 `is_anomaly=True`；尤其模型仍处于 training 时只返回 `TrainingAccepted`。开发验收可先 `dev-promote` 后观察 `PredictionBatch`。
 - 液压参考 profile 的“异常注入”是合成扰动、源数据无二值异常标签；其参考窗口也不是纯健康样本。
+- 两台冰箱的异常标签是按温度/`fit_ok` 派生的可观测温升/干净态标签，不是服务报告确认的故障；它们的分段快照经过 5 分钟块聚合，不等同于原始每分钟全量；原始提取还有更长历史未打包。
 - 窗口按源行序，不做在线时间对齐/重采样；时间戳仅追溯。真实在线流接入属于后续数据采集/预处理工作。
 - 独立调试服务的 `dev-promote` 无权限校验，仅开发验收；生产授权/转正、健康度/告警等必须由上层实现。
 - `model_layer 0.1.1` 无跨进程接口；独立服务与外部模型管理系统同时写同一 `model_store` 不受支持。
 
-第三方数据并非本组原创：Zenodo 精馏数据与 UCI 液压数据为 CC-BY-4.0，SKAB 为 GPL-3.0；再分发/使用请保留 [`THIRD_PARTY_NOTICES.md`](src/data_acquisition/datasets/THIRD_PARTY_NOTICES.md) 的署名、链接、修改说明及许可证文件。
+第三方数据并非本组原创：Zenodo 精馏数据、UCI 液压数据、两台 ULT 冰箱的 GitHub 派生提取为 CC-BY-4.0（其原始 Figshare 数据为 CC0），SKAB 为 GPL-3.0；再分发/使用请保留 [`THIRD_PARTY_NOTICES.md`](src/data_acquisition/datasets/THIRD_PARTY_NOTICES.md) 的署名、链接、修改说明及许可证文件。

@@ -102,6 +102,16 @@ class FrontendApp:
             ("POST", "/api/models/promote"): (self._model_promote, True, "models.promote"),
             ("POST", "/api/models/readapt"): (self._model_readapt, True, "models.readapt"),
             ("POST", "/api/models/fallback"): (self._model_fallback, True, "models.fallback"),
+            ("POST", "/api/models/training-errors"): (
+                self._model_training_anomaly,
+                True,
+                "models.training_anomaly",
+            ),
+            ("POST", "/api/models/fine-tune"): (
+                self._model_fine_tune,
+                True,
+                "models.fine_tune",
+            ),
             ("GET", "/api/acquisition/status"): (
                 self._acquisition_status,
                 True,
@@ -484,6 +494,102 @@ class FrontendApp:
             },
         )
         return {"activation": activation}
+
+    @staticmethod
+    def _sample_selector(payload: Mapping[str, Any]) -> dict[str, Any]:
+        selector: dict[str, Any] = {}
+        if payload.get("sample_id") is not None:
+            selector["sample_id"] = payload["sample_id"]
+        if payload.get("features") is not None:
+            selector["features"] = payload["features"]
+        if not selector:
+            raise GatewayError(
+                400,
+                "feedback_request_error",
+                "请求需要提供 sample_id 或 features 之一",
+            )
+        return selector
+
+    def _model_training_anomaly(self, ctx: RequestContext) -> dict[str, Any]:
+        assert ctx.user is not None
+        signature = self._require_text(ctx.payload, "signature", "设备签名")
+        selector = self._sample_selector(ctx.payload)
+        action = "models.training_anomaly"
+        try:
+            response = self._call_host(
+                "model",
+                "POST",
+                "/rpc/declare-training-error",
+                payload={"signature": signature, **selector},
+                timeout=60.0,
+            )
+        except GatewayError as exc:
+            self._audit(
+                ctx.user,
+                action,
+                target=signature,
+                outcome="error",
+                detail={"code": exc.code},
+            )
+            raise
+        result = response.get("result", {})
+        self._audit(
+            ctx.user,
+            action,
+            target=signature,
+            detail={
+                "newly_labeled": result.get("newly_labeled"),
+                "training_anomaly_count": result.get("training_anomaly_count"),
+            },
+        )
+        return {"result": result}
+
+    def _model_fine_tune(self, ctx: RequestContext) -> dict[str, Any]:
+        assert ctx.user is not None
+        signature = self._require_text(ctx.payload, "signature", "设备签名")
+        selector = self._sample_selector(ctx.payload)
+        feedback_type = ctx.payload.get("feedback_type")
+        if not isinstance(feedback_type, str) or not feedback_type.strip():
+            raise GatewayError(
+                400,
+                "invalid_feedback_type_error",
+                "feedback_type 必须是 false_positive 或 false_negative",
+            )
+        action = "models.fine_tune"
+        try:
+            response = self._call_host(
+                "model",
+                "POST",
+                "/rpc/fine-tune",
+                payload={
+                    "signature": signature,
+                    "feedback_type": feedback_type,
+                    **selector,
+                },
+                timeout=120.0,
+            )
+        except GatewayError as exc:
+            self._audit(
+                ctx.user,
+                action,
+                target=signature,
+                outcome="error",
+                detail={"code": exc.code, "feedback_type": feedback_type},
+            )
+            raise
+        result = response.get("result", {})
+        self._audit(
+            ctx.user,
+            action,
+            target=signature,
+            detail={
+                "feedback_type": result.get("feedback_type"),
+                "version": result.get("version"),
+                "applied": result.get("applied"),
+                "feedback_count": result.get("feedback_count"),
+            },
+        )
+        return {"result": result}
 
     # --------------------------------------------------------- acquisition
     def _acquisition_status(self, ctx: RequestContext) -> dict[str, Any]:

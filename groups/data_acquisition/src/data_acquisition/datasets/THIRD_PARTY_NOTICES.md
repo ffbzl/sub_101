@@ -29,8 +29,17 @@
 - **License**: Creative Commons Attribution 4.0 International (CC-BY-4.0), https://creativecommons.org/licenses/by/4.0/
 - **Modifications**: used the 17 raw sensor matrix files (`PS1..PS6`, `EPS1`, `FS1`, `FS2`, `TS1..TS4`, `VS1`, `CE`, `CP`, `SE`) for all 2205 load cycles; reduced each 60-second cycle to its per-sensor arithmetic mean and population standard deviation (34 numeric columns); added `source_run`/`seq`; blank `timestamp` and `label` because the source cycles have neither. Source `profile.txt` component condition fields were not used to create binary labels. Derived snapshot: `coarse/general_hydraulic_test_rig.csv.gz`. No original archive is redistributed.
 
-## 4. License texts and links
+## 4. Ultra-Low Temperature Freezer extracts (two physical devices: 806016, 806269)
+
+- **Derived-result title**: Code and results for “Forecast Error and Operating Signals for Fault Detection in Ultra-Low-Temperature Freezers”, v2.3
+- **Result authors**: Victor Chimaobi Chukwu, Boniface U. Okonkwo, Rosemary Chinomso Chilaka (2026)
+- **Pinned repository snapshot**: https://github.com/online-engineer/ult-freezer-fault-detection/tree/6dbfd3c3004a1669774fa7ddcc459a9342ed1795 (commit `6dbfd3c3004a1669774fa7ddcc459a9342ed1795`; result files `results/day1/dev_806016.parquet` and `results/day1/dev_806269.parquet`)
+- **Result-file license**: Creative Commons Attribution 4.0 International (CC-BY-4.0), https://creativecommons.org/licenses/by/4.0/ — per the repository README, the result files derived from the CC0 upstream dataset are shared under CC-BY-4.0; the code is MIT-licensed (not used here).
+- **Upstream dataset**: Huang, T.; Nøstvik, S.; Bacher, P.; Jensen, J.K.; Markussen, W.B.; Møller, J.K. “Labelled dataset for Ultra-Low Temperature Freezer to aid dynamic modelling & fault detection and diagnostics.” *Scientific Data* 10, 888 (2023), https://doi.org/10.1038/s41597-023-02808-6 . Files: https://doi.org/10.6084/m9.figshare.24033324.v1 (CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/). The 9.8 GB upstream archive is not redistributed or downloaded whole here.
+- **Modifications**: built two separate profiles from the two physical devices (`806016`, `806269`); selected fixed time slices and reduced approximately one-minute rows to 5-minute blocks using each block's last row for 16 channel values; aggregated all original minutes per block into a derived label (`1` if any `rtd > -60 °C`, `0` if all `fit_ok=True`, otherwise blank); excluded the source helper column `fit_ok` from model channels; split runs on block gaps >30 minutes; added `source_run`/`seq`; gzip-compressed. Derived snapshots: `coarse/lab_ult_freezer_806016.csv.gz` and `coarse/lab_ult_freezer_806269.csv.gz`. Our `label` is a derived observable temperature-excursion / clean-regime marker, not a service-report fault label. See `../../../docs/DATASET_SOURCES.md` for slice dates, counts, and SHA-256.
+
+## 5. License texts and links
 
 - SKAB GPL-3.0 full text is included at `licenses/SKAB-GPL-3.0.txt`.
-- The two CC-BY-4.0 sources are attributed above with title, authors, source URI, license URI, version/DOI and a modification statement, as required for sharing adapted material. The CC-BY-4.0 legal code is available at https://creativecommons.org/licenses/by/4.0/legalcode .
+- The three CC-BY-4.0 sources (Batch Distillation, UCI hydraulic data, and the two ULT-freezer result extracts) are attributed above with title, authors, source URI, license URI, version/DOI and a modification statement, as required for sharing adapted material. The CC-BY-4.0 legal code is available at https://creativecommons.org/licenses/by/4.0/legalcode .
 - Nothing in this directory grants rights to trademarks, logos or rights beyond those in the respective source licenses. If the coarse snapshots are redistributed, keep this notice and the license file together with them.

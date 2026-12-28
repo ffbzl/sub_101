@@ -1,7 +1,7 @@
 # 前端网关 HTTP API
 
 > 仅面向本机回环调试/集成：`http://127.0.0.1:8770`（可用 `LAB_MONITOR_PORT` 或 `--port` 改端口）。  
-> 版本：前端 `0.2.0`；内嵌工单模块 `work_order 0.1.0`。请求/响应均为 UTF-8 JSON。除特别说明外，需要登录 Cookie；已认证写请求还需 `X-CSRF-Token`。
+> 版本：前端 `0.3.0`；内嵌工单模块 `work_order 0.1.0`；模型层 `0.1.1`（功能修订 `2026-12-28`）；数据获取 `0.1.0`（目录修订 `2026-12-28`）。请求/响应均为 UTF-8 JSON。除特别说明外，需要登录 Cookie；已认证写请求还需 `X-CSRF-Token`。
 
 ## 1. 约定
 
@@ -49,7 +49,7 @@
 | `GET /api/auth/me` | 当前用户与 CSRF | 未登录 401；成功 `{user,csrf,permissions}` |
 | `POST /api/auth/logout` | 退出登录，可选关闭后台宿主 | 请求 `{close?: ["model","acquisition"]}`；`close` 省略或 `[]` 仅退出。先按需停止宿主，再撤销会话并清 Cookie。响应 `{closed:[...],processes:[进程快照]}`（`processes` 按角色裁剪日志字段） |
 
-`permissions` 值（前端模型/数据/系统权限）：`models.read`、`models.training.read`、`models.promote`、`models.readapt`、`models.fallback`、`acquisition.read`、`acquisition.control`、`system.read`、`system.manage`、`audit.read`、`system.shutdown`。工单权限是另一套命名，见第 6 节，并在 `/api/work-orders/meta` 中返回。
+`permissions` 值（前端模型/数据/系统权限）：`models.read`、`models.training.read`、`models.promote`、`models.readapt`、`models.fallback`、`models.training_anomaly`、`models.fine_tune`、`acquisition.read`、`acquisition.control`、`system.read`、`system.manage`、`audit.read`、`system.shutdown`。工单权限是另一套命名，见第 6 节，并在 `/api/work-orders/meta` 中返回。`models.training_anomaly` 与 `models.fine_tune` 仅授予系统管理员和实验室管理员；维修人员可读取相关字段与原始事件，但调用写接口返回 403。
 
 角色对应关系：见 README 权限矩阵；网关每次请求都从用户角色重新计算，不信任客户端传入的角色。
 
@@ -64,6 +64,8 @@
 | `POST /api/models/promote` | `models.promote` | 请求 `{signature}`；成功 `{activation:ActivationResult}`；仅 training 可转正；生成 v1 |
 | `POST /api/models/readapt` | `models.readapt` | 请求 `{signature, contamination?}`；`contamination` 为有限数值，业务范围 `(0,0.5]`（由模型层最终校验）；仅 active；成功 `{activation}`，只重算阈值并保存新版本 |
 | `POST /api/models/fallback` | `models.fallback` | 请求 `{signature, version}`，`version` 为正整数；成功 `{activation}`，其中 `version` 是实际采用的就近现存版本，`requested_version` 是请求值 |
+| `POST /api/models/training-errors` | `models.training_anomaly`（仅管理员） | 训练期手动声明异常。请求 `{signature, sample_id? , features?}`；`sample_id` 来自 `TrainingAccepted.sample_ids`，`features` 为单条特征向量；两者至少一个，同时给出时模型层校验一致。仅 training 可用；成功 `{result: TrainingAnomalyResult}`，重复声明同一样本幂等 |
+| `POST /api/models/fine-tune` | `models.fine_tune`（仅管理员） | 预测反馈阈值微调。请求 `{signature, feedback_type, sample_id? , features?}`；`feedback_type` 为 `false_positive`（正常值报错）或 `false_negative`（异常漏报）；`sample_id` 原样来自预测/训练回执，`features` 为单条特征向量。成功 `{result: FineTuneResult}`，每次调用都新增一个成果版本（即使 `applied=false`） |
 
 说明：
 
@@ -71,12 +73,18 @@
 - `ModelInfo.status` 是 `"training"` 或 `"active"`；`available_versions` 只含当前磁盘现存且已提交的成果版本；`active_version` 可能指向缺失版本，仅当 `available_versions` 非空才视为可用。
 - `ArtifactInfo` 含版本、`artifact_id`、阈值、污染率、特征维度、训练样本数、创建时间与本地路径；前端不把 `path` 用于文件操作。
 - `readapt` 和 `fallback` 的失败不会修改版本计数器；前端只是转发。
+- **自动转正字段**：`ModelInfo.auto_promote_at` 为首次接收数据 + 24 小时的 UTC ISO 时间；`auto_promote_remaining_seconds` 仅 training 有值，active 为 `null`；`promotion_mode` 为 `manual` / `auto_24h` / `legacy`。没有后台定时线程：到期后由下一次模型初始化、查询或 `process` 懒触发自动转正。到期模型先被 `get/list` 自动转成 active；再调用 `POST /api/models/promote` 会得到 409 `model_already_active_error`。
+- **标签与反馈字段**：`ModelInfo` 含 `dataset_has_anomalies`（模型级累计标记）、`training_anomaly_count`、`feedback_count`；`ArtifactInfo` 含 `training_anomaly_count`、`feedback_count`、`promotion_mode`。旧版 schema 1/format 1 成果兼容读取并显示为 `legacy`（前端的“旧版成果”）。
+- **训练回执**：`TrainingAccepted` 含 `auto_promote_at`、`dataset_has_anomalies`、`sample_ids[]`；`sample_ids[i]` 对应本批第 i 行。只可从训练回执或公开事件中取得 ID，前端不得自行拼造。
+- **预测回执**：`PredictionBatch` 含 `feedback_available`，每条 `predictions[i]` 含 `sample_id`。`feedback_available=false` 时 `sample_id` 均为 `null`（预测结果仍然有效，反馈查找表不可用）。近期预测样本查找表默认每模型 512 条，按先进先出淘汰；过期/未知 `sample_id` 返回 404 `unknown_sample_error`。
+- **反馈语义**：`false_positive` 把阈值提到该样本分数之上使其改判正常；`false_negative` 把阈值降到该样本分数处使其改判异常。两者只调整阈值、不重新拟合森林；显式反馈比旧训练标签更新，冲突时后提交者生效；`readapt` 重放当前成果的标签/反馈约束，`fallback` 恢复所选成果的阈值、标签和反馈快照（`dataset_has_anomalies` 仍为模型级累计）。
+- **常见错误**：`invalid_feedback_type_error` / `feedback_request_error` / `invalid_feature_error` → 400；`model_not_found_error` / `unknown_sample_error` → 404；`model_not_active_error` / `model_not_training_error` → 409；`feedback_store_error` / `storage_error` → 500。无法读取反馈查找表时预测不失败，仅 `feedback_available=false`。
 
 ## 5. 数据接入
 
 | 方法与路径 | 权限 | 说明 |
 |---|---|---|
-| `GET /api/profiles` | `acquisition.read` | 返回 `{profiles:[...]}`；包含 `profile_id`、默认 `signature`、`display_name`、`equipment_class/label`、`description`、`channels`、`source`、`runs`、`feature_config`、`provenance_summary`，以及准备后的 `feature_dim`、`window_size`、`stride`、`baseline_windows`、`anomaly_windows`、`anomaly_injection_source` 等 |
+| `GET /api/profiles` | `acquisition.read` | 返回 `{profiles:[...]}`；包含 `profile_id`、默认 `signature`、`display_name`、`equipment_class/label`、`description`、`channels`、`source`、`runs`、`feature_config`、`provenance_summary`，以及准备后的 `feature_dim`、`window_size`、`stride`、`baseline_windows`、`anomaly_windows`、`anomaly_injection_source` 等。当前数据获取目录含 5 项：4 个实验室设备 + 1 个泛机械设备（两台的 Revco 超低温冰箱为 `lab_ult_freezer_806016` / `lab_ult_freezer_806269`） |
 | `GET /api/acquisition/status` | `acquisition.read` | 返回 `{status: AcquisitionEngine.status()}`：`paused`、`interval_seconds`、`interval_range_seconds`、`target_stream_id`、`streams`、`counters`、`history_size/capacity`、`model_port`、`profiles` |
 | `GET /api/acquisition/history?limit=1..200` | `acquisition.read` | 返回 `{events:[SampleEvent...], size}`；最新事件在末尾；不含原始特征矩阵 |
 | `POST /api/acquisition/start` | `acquisition.control` | 请求 `{profile_id, signature?}`；传给 `start_device`；立即返回 `{event}`。新签名首个事件为 `outcome_kind:"training"`，已激活签名返回 `prediction` |
@@ -98,7 +106,7 @@
 - 启动后后台线程约每 1 秒从数据获取宿主读取 `history(limit=200)` 并幂等摄入；`state`、`statistics`、`devices/{signature}`、告警/工单/通知列表前也会尝试即时同步（模型宿主不可用不影响这些本地接口）。
 - 只消费 `ok=true && outcome_kind=="prediction"` 的模型原始判定，不重算 `is_anomaly`；训练接收和调用失败被忽略，不会生成健康分或告警。
 - 模型宿主离线：`GET /api/work-orders/state`、`GET /api/work-orders/devices/{signature}` 返回 `503 model_state_unavailable`；告警、工单、人员、通知、统计仍可读。数据获取宿主离线时同步失败被静默跳过，本地工单状态仍可读。
-- 模型 `readapt`/`fallback` 后，在收到新版本预测前，设备健康为 `available:false`、`band:"unknown"`、`stale:true`、`stale_reasons:["model_version_changed"]`、`score:null`，旧分保留在 `last_known_score`；新版本首条预测重置健康窗口。
+- 模型 `readapt`/`fallback`/`fine_tune` 生成或切换版本后，在收到新版本预测前，设备健康为 `available:false`、`band:"unknown"`、`stale:true`、`stale_reasons:["model_version_changed"]`、`score:null`，旧分保留在 `last_known_score`；新版本首条预测重置健康窗口。自动/manual 转正同样会使健康等待新版本预测。
 - 设备集合 = 模型签名 ∪ 本地观测/告警/工单签名；维修人员看不到纯训练中模型。重复同步由事件键去重，不重复累计健康或告警。
 
 ### 6.2 模块权限
@@ -200,7 +208,7 @@
 
 | 方法与路径 | 权限 | 说明 |
 |---|---|---|
-| `GET /api/system/processes` | `system.read` | 返回 `{processes, runtime, gateway}`。`processes` 含 `name`（model/acquisition）、`label`、`module`、`state`（running/starting/stopped/error/unreachable/stopping）、`pid`、`version`、`started_at`、`error`、`launch_count`，有 `system.manage` 时还有 `log_file`；`runtime` 含 data_dir、各模块版本；`gateway` 含网关 pid/version/url |
+| `GET /api/system/processes` | `system.read` | 返回 `{processes, runtime, gateway}`。`processes` 含 `name`（model/acquisition）、`label`、`module`、`state`（running/starting/stopped/error/unreachable/stopping）、`pid`、`version`、`started_at`、`error`、`launch_count`，有 `system.manage` 时还有 `log_file`；`runtime` 含 data_dir、各模块版本、`sklearn_version` 与 `model_capabilities`（如 `auto_promote_24h`、`training_anomaly`、`feedback_fine_tune`）；`gateway` 含网关 pid/version/url |
 | `POST /api/system/start` | `system.manage` | 请求 `{targets?: ["model","acquisition"]}`；缺省启动两者。启动 acquisition 前会确保 model 就绪；返回与 processes 相同的字段 |
 | `POST /api/system/stop` | `system.manage` | 请求 `{targets?: ["model","acquisition"]}`；缺省停止两者。单独停 model 时 acquisition 继续运行并按失败事件语义上报；返回进程快照 |
 | `POST /api/system/shutdown` | `system.shutdown`（仅系统管理员） | 请求 `{}`；网关返回 `{stopping:true,pid}` 后停止网关与全部宿主；之后的 HTTP 不可用，需再次运行 `LabMonitor.exe` |
@@ -228,6 +236,14 @@ Invoke-RestMethod -Uri "$base/api/work-orders/alerts?active_only=1" -WebSession 
 # 管理员手工建单
 Invoke-RestMethod -Method Post -Uri "$base/api/work-orders" `
   -ContentType 'application/json' -Body (@{ signature = '设备签名'; title = '巡检发现异响'; priority = 'high' } | ConvertTo-Json -Compress) `
+  -Headers $csrf -WebSession $session
+# 训练模型：对训练回执中的样本手动报错（仅管理员；sample_id 来自 TrainingAccepted.sample_ids）
+Invoke-RestMethod -Method Post -Uri "$base/api/models/training-errors" `
+  -ContentType 'application/json' -Body (@{ signature = '设备签名'; sample_id = 'train:...' } | ConvertTo-Json -Compress) `
+  -Headers $csrf -WebSession $session
+# 运行中模型：提交异常漏报反馈（sample_id 来自 PredictionRecord.sample_id；每次调用保存新版本）
+Invoke-RestMethod -Method Post -Uri "$base/api/models/fine-tune" `
+  -ContentType 'application/json' -Body (@{ signature = '设备签名'; feedback_type = 'false_negative'; sample_id = 'pred:...' } | ConvertTo-Json -Compress) `
   -Headers $csrf -WebSession $session
 ```
 

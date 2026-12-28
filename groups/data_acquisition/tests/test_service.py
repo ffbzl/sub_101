@@ -121,7 +121,7 @@ class DetachedServiceIntegrationTests(unittest.TestCase):
                 status = client.status()
                 self.assertEqual(status["interval_seconds"], 10.0)
                 self.assertEqual(status["streams"], [])
-                self.assertEqual(len(status["profiles"]), 3)
+                self.assertEqual(len(status["profiles"]), 5)
                 self.assertEqual(status["counters"]["events"], 0)
 
                 # Bad control input is a structured error, not a silent default.

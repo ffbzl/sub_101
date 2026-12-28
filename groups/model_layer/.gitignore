@@ -15,4 +15,5 @@ storage/
 registry.json
 artifacts/
 training/
+feedback/
 *.joblib

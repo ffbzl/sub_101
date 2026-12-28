@@ -17,7 +17,9 @@ from tests.support import Client, GatewayProcess
 class AuthGatewayTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls._tmp = tempfile.TemporaryDirectory(prefix="lab-monitor-auth-test-")
+        cls._tmp = tempfile.TemporaryDirectory(
+            prefix="lab-monitor-auth-test-", ignore_cleanup_errors=True
+        )
         cls.gateway = GatewayProcess(cls._tmp.name, services=False)
         cls.base_url = cls.gateway.url
         cls.accounts: dict[str, dict] = {}
@@ -111,6 +113,8 @@ class AuthGatewayTests(unittest.TestCase):
         me = client.ok("GET", "/api/auth/me")
         self.assertTrue(me["csrf"])
         self.assertIn("models.promote", me["permissions"])
+        self.assertIn("models.training_anomaly", me["permissions"])
+        self.assertIn("models.fine_tune", me["permissions"])
         status, payload = client.call(
             "POST", "/api/models/promote", {"signature": "x"}, csrf=False
         )
@@ -147,6 +151,11 @@ class AuthGatewayTests(unittest.TestCase):
             ("/api/models/promote", {"signature": "x"}),
             ("/api/models/readapt", {"signature": "x"}),
             ("/api/models/fallback", {"signature": "x", "version": 1}),
+            ("/api/models/training-errors", {"signature": "x", "sample_id": "train:x"}),
+            (
+                "/api/models/fine-tune",
+                {"signature": "x", "feedback_type": "false_positive", "sample_id": "train:x"},
+            ),
             ("/api/acquisition/start", {"profile_id": "lab_batch_distillation"}),
             ("/api/acquisition/interval", {"seconds": 2.0}),
             ("/api/system/start", {"targets": []}),
@@ -170,6 +179,15 @@ class AuthGatewayTests(unittest.TestCase):
         self.assertEqual(status, 503, "lab admin passes the role gate and reaches the stopped host")
         status, payload = lab_admin.call("POST", "/api/acquisition/pause", {}, csrf=True)
         self.assertEqual(status, 503)
+        for path, body in (
+            ("/api/models/training-errors", {"signature": "x", "sample_id": "train:x"}),
+            (
+                "/api/models/fine-tune",
+                {"signature": "x", "feedback_type": "false_negative", "sample_id": "train:x"},
+            ),
+        ):
+            status, payload = lab_admin.call("POST", path, body, csrf=True)
+            self.assertEqual(status, 503, f"lab admin POST {path}: {payload}")
         status, payload = lab_admin.call("GET", "/api/audit?limit=5")
         self.assertEqual(status, 403)
         status, payload = lab_admin.call("POST", "/api/system/shutdown", {}, csrf=True)
@@ -227,7 +245,9 @@ class AuthGatewayTests(unittest.TestCase):
 
 class PersistenceTests(unittest.TestCase):
     def test_accounts_persist_while_sessions_are_in_memory(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="lab-monitor-persist-test-") as tmp:
+        with tempfile.TemporaryDirectory(
+            prefix="lab-monitor-persist-test-", ignore_cleanup_errors=True
+        ) as tmp:
             first = GatewayProcess(tmp, services=False)
             try:
                 client = Client(first.url)

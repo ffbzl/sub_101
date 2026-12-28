@@ -95,3 +95,26 @@ class ModelManagerAlreadyOpenError(StorageError):
 
 class ModelManagerClosedError(StorageError):
     """试图使用已经 close() 的 ModelManager 实例。"""
+
+
+class InvalidFeedbackTypeError(ModelLayerError, ValueError):
+    """反馈类型不是支持的 false_positive / false_negative。"""
+
+
+class FeedbackRequestError(ModelLayerError, ValueError):
+    """反馈请求的定位参数缺失、重复或互相矛盾。"""
+
+
+class UnknownSampleError(ModelLayerError):
+    """反馈引用的 sample_id 不存在、已过期或不属于当前模型。"""
+
+    def __init__(self, sample_id: str) -> None:
+        self.sample_id = sample_id
+        super().__init__(
+            f"找不到 sample_id={sample_id!r} 对应的样本（可能不属于该模型、"
+            "已被滚动窗口淘汰或输入有误）。"
+        )
+
+
+class FeedbackStoreError(StorageError):
+    """预测反馈样本查找表损坏或无法读写。"""

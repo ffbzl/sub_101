@@ -23,10 +23,13 @@ ensure_backend_paths()
 import model_layer  # noqa: E402
 from model_layer import (  # noqa: E402
     ArtifactLoadError,
+    FeedbackRequestError,
+    FeedbackStoreError,
     IncompatibleDependencyError,
     InsufficientTrainingDataError,
     InvalidConfigError,
     InvalidContaminationError,
+    InvalidFeedbackTypeError,
     InvalidFeatureError,
     InvalidSignatureError,
     InvalidVersionError,
@@ -42,6 +45,7 @@ from model_layer import (  # noqa: E402
     NoArtifactsError,
     RegistryError,
     StorageError,
+    UnknownSampleError,
 )
 
 from .base import (  # noqa: E402
@@ -66,12 +70,16 @@ _BAD_INPUT_ERRORS = (
     InvalidFeatureError,
     InvalidConfigError,
     InvalidContaminationError,
+    InvalidFeedbackTypeError,
+    FeedbackRequestError,
     InvalidVersionError,
 )
 
 
 def _map_model_error(exc: ModelLayerError) -> HostBusinessError:
     if isinstance(exc, ModelNotFoundError):
+        status = 404
+    elif isinstance(exc, UnknownSampleError):
         status = 404
     elif isinstance(exc, _BAD_INPUT_ERRORS):
         status = 400
@@ -83,7 +91,14 @@ def _map_model_error(exc: ModelLayerError) -> HostBusinessError:
         status = 503
     elif isinstance(
         exc,
-        (ArtifactLoadError, RegistryError, StorageError, ModelFitError, ModelManagerClosedError),
+        (
+            ArtifactLoadError,
+            RegistryError,
+            StorageError,
+            FeedbackStoreError,
+            ModelFitError,
+            ModelManagerClosedError,
+        ),
     ):
         status = 500
     else:
@@ -100,6 +115,13 @@ class ModelHostHandler(BaseInternalHandler):
         stop_event: threading.Event = context["stop_event"]
         try:
             if method == "GET" and path == "/health":
+                capabilities = ["auto_promote_24h"] if hasattr(model_layer, "AUTO_PROMOTE_AFTER_SECONDS") else []
+                for capability, method_name in (
+                    ("training_anomaly", "declare_training_error"),
+                    ("feedback_fine_tune", "fine_tune"),
+                ):
+                    if callable(getattr(manager, method_name, None)):
+                        capabilities.append(capability)
                 return 200, {
                     "service": "model_layer",
                     "version": context["model_layer_version"],
@@ -111,11 +133,14 @@ class ModelHostHandler(BaseInternalHandler):
                         "promote",
                         "readapt",
                         "fallback",
+                        "fine_tune",
+                        "declare_training_error",
                         "list_models",
                         "get_model",
                         "list_artifacts",
                         "close",
                     ],
+                    "capabilities": capabilities,
                 }
             if method == "GET" and path == "/models":
                 status_filter = query.get("status") or None
@@ -169,6 +194,26 @@ class ModelHostHandler(BaseInternalHandler):
                     )
                 activation = manager.fallback(signature, version)
                 return 200, {"activation": activation.to_dict()}
+            if method == "POST" and path == "/rpc/fine-tune":
+                signature = require_text(payload, "signature")
+                selector: dict[str, Any] = {}
+                if payload.get("sample_id") is not None:
+                    selector["sample_id"] = payload["sample_id"]
+                if payload.get("features") is not None:
+                    selector["features"] = payload["features"]
+                result = manager.fine_tune(
+                    signature, payload.get("feedback_type"), **selector
+                )
+                return 200, {"result": result.to_dict()}
+            if method == "POST" and path == "/rpc/declare-training-error":
+                signature = require_text(payload, "signature")
+                selector = {}
+                if payload.get("sample_id") is not None:
+                    selector["sample_id"] = payload["sample_id"]
+                if payload.get("features") is not None:
+                    selector["features"] = payload["features"]
+                result = manager.declare_training_error(signature, **selector)
+                return 200, {"result": result.to_dict()}
             if method == "POST" and path == "/shutdown":
                 schedule_shutdown(self.server, stop_event)
                 return 200, {"service": "model_layer", "stopping": True, "pid": os.getpid()}
@@ -212,6 +257,15 @@ def main(argv: list[str] | None = None) -> int:
             "stop_event": stop_event,
             "model_layer_version": model_layer.__version__,
             "sklearn_version": sklearn.__version__,
+            "capabilities": sorted(
+                name
+                for name, supported in (
+                    ("auto_promote_24h", hasattr(model_layer, "AUTO_PROMOTE_AFTER_SECONDS")),
+                    ("training_anomaly", callable(getattr(manager, "declare_training_error", None))),
+                    ("feedback_fine_tune", callable(getattr(manager, "fine_tune", None))),
+                )
+                if supported
+            ),
         }
         server = InternalHTTPServer(
             ("127.0.0.1", args.port),
@@ -221,11 +275,12 @@ def main(argv: list[str] | None = None) -> int:
             context=context,
         )
         logger.info(
-            "model host ready pid=%s port=%s model_layer=%s sklearn=%s storage=%s",
+            "model host ready pid=%s port=%s model_layer=%s sklearn=%s capabilities=%s storage=%s",
             os.getpid(),
             server.server_address[1],
             model_layer.__version__,
             sklearn.__version__,
+            context["capabilities"],
             data_dir / "model_store",
         )
         try:

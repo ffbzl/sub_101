@@ -243,8 +243,18 @@ export function outcomeBadge(event) {
   return `<span class="badge badge-${info.tone}">${escapeHtml(info.label)}</span>`;
 }
 
-export function renderEventTable(events, { compact = true } = {}) {
+export function renderEventTable(
+  events,
+  { compact = true, renderActions = null, actionHeader = "操作" } = {},
+) {
   const ordered = [...events].sort((a, b) => b.event_id - a.event_id);
+  const hasActions = typeof renderActions === "function";
+  const actionHeaderHtml = hasActions ? `<th>${escapeHtml(actionHeader)}</th>` : "";
+  const actionCell = (event) => {
+    if (!hasActions) return "";
+    const markup = renderActions(event);
+    return `<td class="event-actions-cell">${markup || `<span class="cell-sub">—</span>`}</td>`;
+  };
   if (!ordered.length) {
     return emptyState({
       iconName: "activity",
@@ -254,8 +264,8 @@ export function renderEventTable(events, { compact = true } = {}) {
   }
   if (compact) {
     return `<div class="table-wrap">
-      <table class="data-table event-table compact-table">
-        <thead><tr><th>时间</th><th>设备 / 输入</th><th>判定</th><th>异常分数</th></tr></thead>
+      <table class="data-table event-table compact-table${hasActions ? " has-model-actions" : ""}">
+        <thead><tr><th>时间</th><th>设备 / 输入</th><th>判定</th><th>异常分数</th>${actionHeaderHtml}</tr></thead>
         <tbody>
           ${ordered
             .map((event) => {
@@ -274,6 +284,7 @@ export function renderEventTable(events, { compact = true } = {}) {
                 <td><div class="sig-cell" title="${escapeHtml(event.signature)}">${escapeHtml(event.signature)}</div><div class="cell-sub">${escapeHtml(inputKindLabel(event.input_kind))} · ${escapeHtml(provenanceLabel(event.provenance))}</div></td>
                 <td>${outcomeBadge(event)}${error && event.error ? `<div class="cell-sub error-clip" title="${escapeHtml(event.error)}">${escapeHtml(event.error)}</div>` : ""}</td>
                 <td><div class="cell-mono">${prediction ? escapeHtml(formatScore(prediction.anomaly_score)) : "—"}</div><div class="cell-sub">${escapeHtml(sub)}</div></td>
+                ${actionCell(event)}
               </tr>`;
             })
             .join("")}
@@ -282,8 +293,8 @@ export function renderEventTable(events, { compact = true } = {}) {
     </div>`;
   }
   return `<div class="table-wrap">
-    <table class="data-table event-table full-table">
-      <thead><tr><th>事件</th><th>时间</th><th>设备 / 配置</th><th>输入 / 来源</th><th>判定</th><th>异常分数</th><th>阈值</th><th>模型版本</th></tr></thead>
+    <table class="data-table event-table full-table${hasActions ? " has-model-actions" : ""}">
+      <thead><tr><th>事件</th><th>时间</th><th>设备 / 配置</th><th>输入 / 来源</th><th>判定</th><th>异常分数</th><th>阈值</th><th>模型版本</th>${actionHeaderHtml}</tr></thead>
       <tbody>
         ${ordered
           .map((event) => {
@@ -298,6 +309,7 @@ export function renderEventTable(events, { compact = true } = {}) {
               <td><div class="cell-mono">${prediction ? escapeHtml(formatScore(prediction.anomaly_score)) : "—"}</div>${event.outcome_kind === "training" ? `<div class="cell-sub">累计 ${escapeHtml(event.outcome?.total_samples ?? "—")} 样本</div>` : ""}</td>
               <td><div class="cell-mono">${prediction ? escapeHtml(formatScore(event.outcome.threshold)) : "—"}</div></td>
               <td><div class="cell-mono">${prediction ? `v${escapeHtml(event.outcome.model_version)}` : "—"}</div><div class="cell-sub">${prediction ? escapeHtml(formatScore(event.outcome.contamination, 3)) : ""}</div></td>
+              ${actionCell(event)}
             </tr>`;
           })
           .join("")}

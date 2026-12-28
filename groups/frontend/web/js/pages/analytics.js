@@ -1,6 +1,7 @@
 import { api } from "../api.js";
 import { outcomeDonut, scoreHistogram, scoreThresholdChart } from "../charts.js";
 import { icon } from "../icons.js";
+import { handleModelFeedbackClick, modelFeedbackActions } from "../model_feedback.js";
 import { emptyState, renderEventTable, toast } from "../ui.js";
 import {
   downloadText,
@@ -62,6 +63,9 @@ function analyticsSkeleton() {
 export async function mountAnalytics(container, ctx) {
   let disposed = false;
   let pollTimer = null;
+  const canTrainingAnomaly = ctx.can("models.training_anomaly");
+  const canFineTune = ctx.can("models.fine_tune");
+  const canGiveFeedback = canTrainingAnomaly || canFineTune;
   const state = {
     events: [],
     loading: true,
@@ -164,7 +168,13 @@ export async function mountAnalytics(container, ctx) {
       <tbody>${matrixRows}</tbody>
     </table></div>
     <p class="panel-footnote">“异常候选”是数据获取层的输入来源，不等同于模型判异；训练接收不计入正常。</p>`;
-    const table = renderEventTable([...filtered].sort((a, b) => b.event_id - a.event_id), { compact: false });
+    const table = renderEventTable([...filtered].sort((a, b) => b.event_id - a.event_id), {
+      compact: false,
+      renderActions: canGiveFeedback
+        ? (event) => modelFeedbackActions(event, { canTrainingAnomaly, canFineTune })
+        : null,
+      actionHeader: "模型反馈",
+    });
     return `${header}
       ${errorHtml}
       <section class="panel filter-bar" aria-label="事件筛选">
@@ -207,6 +217,7 @@ export async function mountAnalytics(container, ctx) {
       <section class="panel analysis-table-panel">
         <header class="panel-head"><div><p class="panel-kicker">EVENT LEDGER</p><h2 class="panel-title">事件明细</h2></div><span class="panel-chip">${filtered.length} 条</span></header>
         ${table}
+        ${canGiveFeedback ? `<p class="panel-footnote">模型反馈仅由管理员提交：训练回执可“手动报错”，预测可按真实情况提交“正常值报错”（false_positive）或“异常漏报”（false_negative）。反馈只调整阈值并保存一个新版本；手动异常标签与训练反馈按最新约束生效。</p>` : ""}
       </section>`;
   }
 
@@ -241,7 +252,8 @@ export async function mountAnalytics(container, ctx) {
     toast(`已导出 ${events.length} 条事件`, "success");
   }
 
-  function onClick(event) {
+  async function onClick(event) {
+    if (await handleModelFeedbackClick(event, ctx, { onChanged: loadData })) return;
     const button = event.target.closest("[data-action]");
     if (!button) return;
     if (button.dataset.action === "refresh-analytics") loadData();

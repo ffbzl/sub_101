@@ -2,8 +2,10 @@
 
 - **owner_group**：数据获取小组
 - **资产根**：`groups/data_acquisition/`（唯一可写边界 `groups/data_acquisition/**`）
-- **版本**：`0.1.0`（见 [ASSET_MANIFEST.json](ASSET_MANIFEST.json) 与 [CHANGELOG.md](CHANGELOG.md)）
+- **版本**：`0.1.0`（公开 API；见 [ASSET_MANIFEST.json](ASSET_MANIFEST.json) 与 [CHANGELOG.md](CHANGELOG.md)）；**数据集目录修订**：`2026-12-28`（新增两台 ULT 冰箱）
 - **状态**：`ready_for_integration`（开发阶段接口已自审计；真实在线采集/生产权限不在此资产范围）
+
+**下游只读消费方（不在本组写入范围）**：前端 `0.2.0`（嵌入 `DatasetCatalog`/`AcquisitionEngine`，动态读取 `/api/profiles`）与工单 `0.1.0`（按事件签名消费）；两者集成测试把本包版本锁定为 `0.1.0`。数据 profile 扩充不改 API 版本；如需改公开签名先按变更协议协调。
 
 ## 允许负责
 

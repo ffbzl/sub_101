@@ -518,5 +518,6 @@ class ServiceManager:
                 "model_layer_version": model.version,
                 "data_acquisition_version": acquisition.version,
                 "sklearn_version": model_health.get("sklearn_version"),
+                "model_capabilities": list(model_health.get("capabilities") or []),
                 "service_labels": dict(SERVICE_LABELS),
             }

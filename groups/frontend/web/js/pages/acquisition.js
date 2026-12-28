@@ -1,5 +1,6 @@
 import { api } from "../api.js";
 import { icon } from "../icons.js";
+import { handleModelFeedbackClick, modelFeedbackActions } from "../model_feedback.js";
 import {
   confirmDialog,
   emptyState,
@@ -47,6 +48,8 @@ export async function mountAcquisition(container, ctx) {
   let disposed = false;
   let pollTimer = null;
   const canControl = ctx.can("acquisition.control");
+  const canTrainingAnomaly = ctx.can("models.training_anomaly");
+  const canFineTune = ctx.can("models.fine_tune");
   const state = {
     status: null,
     events: [],
@@ -144,6 +147,7 @@ export async function mountAcquisition(container, ctx) {
               <li><span>${icon("info", { size: 15 })}</span><p><strong>训练接收 ≠ 正常判定。</strong>训练期只累积样本；模型转正后才返回 <code>PredictionBatch</code>。</p></li>
               <li><span>${icon("zap", { size: 15 })}</span><p><strong>异常候选 ≠ 模型判异。</strong>注入的是候选输入，是否判异仍以模型原始 <code>is_anomaly</code> 为准。</p></li>
               <li><span>${icon("layers", { size: 15 })}</span><p><strong>来源可追溯。</strong>有源异常窗时使用源标注异常窗；液压配置没有源异常窗，使用明确的合成特征扰动。</p></li>
+              <li><span>${icon("clock", { size: 15 })}</span><p><strong>训练与反馈。</strong>模型首次收到数据满 24 小时后，在下一次查询或输入时自动转正。管理员可在下方事件中对训练回执“手动报错”，或对预测提交“正常值报错/异常漏报”；反馈只调整阈值并保存新版本，不重新拟合森林。</p></li>
               <li><span>${icon("shield", { size: 15 })}</span><p><strong>边界清晰。</strong>本页只展示模型原始结果；健康度、告警分级与维修工单由“工单与维修”工作区基于这些结果另行计算与管理。</p></li>
             </ul>
           </section>
@@ -349,6 +353,7 @@ export async function mountAcquisition(container, ctx) {
             .map((event) => {
               const prediction = firstPrediction(event);
               const error = !event.ok || event.outcome_kind === "error";
+              const feedback = modelFeedbackActions(event, { canTrainingAnomaly, canFineTune });
               const detail = prediction
                 ? `分数 ${formatScore(prediction.anomaly_score)} · 阈值 ${formatScore(event.outcome.threshold)}`
                 : event.outcome_kind === "training"
@@ -364,6 +369,7 @@ export async function mountAcquisition(container, ctx) {
                   <span>${escapeHtml(inputKindLabel(event.input_kind))} · ${escapeHtml(provenanceLabel(event.provenance))}</span>
                   <span class="feed-score ${error ? "text-danger" : ""}">${escapeHtml(detail)}</span>
                 </div>
+                ${feedback ? `<div class="feed-feedback">${feedback}</div>` : ""}
               </article>`;
             })
             .join("")}
@@ -588,6 +594,7 @@ export async function mountAcquisition(container, ctx) {
   }
 
   async function onClick(event) {
+    if (await handleModelFeedbackClick(event, ctx, { onChanged: loadData })) return;
     const button = event.target.closest("[data-action]");
     if (!button) return;
     const action = button.dataset.action;

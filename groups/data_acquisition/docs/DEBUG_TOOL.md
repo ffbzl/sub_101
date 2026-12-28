@@ -82,7 +82,7 @@
 & $py -X utf8 -m data_acquisition.debug_tool --state-dir $state start-device --profile general_hydraulic_test_rig --signature '新设备-液压-01' --stream-id 'hyd-01'
 ```
 
-- `--profile`：`lab_batch_distillation` / `lab_circulation_loop_skab` / `general_hydraulic_test_rig`（也可 `status` 或 `profiles` 查看）。
+- `--profile`：`lab_batch_distillation` / `lab_circulation_loop_skab` / `general_hydraulic_test_rig` / `lab_ult_freezer_806016` / `lab_ult_freezer_806269`（也可 `status` 或 `profiles` 查看；两台超低温冰箱为 2026-12-28 新增的独立物理设备，各 64 维）。
 - `--signature`：省略则使用该 profile 的默认签名；自定义签名会作为新的模型键（若是新签名，模型层会新建 training 模型）。同一 engine 中签名/流 id 不能重复。
 - `--stream-id`：省略自动分配 `stream-1`、`stream-2`...。
 - 命令**立刻**送一条正常样本并打印事件结果（通常 `training: accepted=1 total=1 dim=...`）；成为当前目标流，之后每隔 `interval_seconds` 送一条正常样本。
@@ -98,6 +98,7 @@
 
 - **立刻**调用一次模型，不等待 `interval`、不重置正常流的下次到期、即使服务暂停也生效。
 - 对 `lab_batch_distillation` / `lab_circulation_loop_skab`：从预保存的**完整源异常标签窗**随机抽一条，`provenance=source_anomaly`、`source_label=1`。
+- 对两台 `lab_ult_freezer_*`：从粗快照中**全部标签为 1 的派生温升/越界窗**随机抽一条（`rtd>-60°C` 规则见 [DATASET_SOURCES.md](DATASET_SOURCES.md) 第 6 节），同样是 `provenance=source_anomaly`、`source_label=1`；但它不是维修报告故障金标准，`alarm` 字段只是冷柜自身报警计数。`fit_ok` 不进入模型特征。
 - 对 `general_hydraulic_test_rig`：源数据无二值异常池，从参考基线窗生成合成偏移（默认 ±6.8..9.2 个稳健标准化单位，随机约一半特征），`provenance=synthetic_feature_shift`、`source_label=null`。不把它声称为真实故障。
 - 输出事件包含源窗口（`source_run/window_start/window_end`）和模型原始结果：
   - training 阶段：仍为 `training`（只增加训练样本，没有预测字段）；

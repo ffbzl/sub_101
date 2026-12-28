@@ -4,6 +4,7 @@
   "title": "实验室设备异常监测数据获取模块（预保存数据集抽样、窗口特征加工与后台调试输入）",
   "owner_group": "数据获取小组",
   "version": "0.1.0",
+  "catalog_revision": "2026-12-28",
   "status": "ready_for_integration",
   "root": "groups/data_acquisition",
   "write_boundary": [
@@ -24,6 +25,25 @@
       "integration_doc": "groups/model_layer/docs/LLM_INTEGRATION.md"
     }
   ],
+  "downstream_integration": [
+    {
+      "asset": "frontend",
+      "verified_version": "0.2.0",
+      "status": "compatible_without_code_change",
+      "notes": "acquisition_host 通过公开 DatasetCatalog/AcquisitionEngine 嵌入；/api/profiles 动态返回全部 profile，新启动/重启前端宿主后新增两台 ULT 冰箱自动显示于数据集卡片和设备类型下拉。前端网关的 _profiles_cache 是进程内缓存；变更前已运行进程保留旧 3 项，需重启前端进程（仅刷新页面不够）。前端 datasets.js 静态横幅及 README 仍写“三份”（只读资产，需前端组更新），不阻塞动态列表。"
+    },
+    {
+      "asset": "work_order",
+      "verified_version": "0.1.0",
+      "status": "compatible_without_code_change",
+      "notes": "按 SampleEvent 的设备签名/模型结果消费；未使用固定 profile 数量或新增设备白名单。"
+    }
+  ],
+  "version_compatibility": {
+    "public_version": "0.1.0",
+    "reason_unchanged": "前端 0.2.0 与工单 0.1.0 的集成测试精确断言 data_acquisition.__version__ == 0.1.0；本次只增加预保存数据 profile、不改公开 API/签名。",
+    "catalog_revision": "2026-12-28"
+  },
   "python": {
     "package": "data_acquisition",
     "source_layout": "src",
@@ -38,6 +58,9 @@
     "optional_integration": {
       "model_layer": "0.1.1 (scikit-learn==1.9.1)",
       "note": "模型层 0.1.1 是进程内公开 API；data_acquisition 不安装/升级 sklearn，不改模型组资产。"
+    },
+    "optional_build_dependencies": {
+      "pyarrow": ">=19 (verified 27.0.0 outside the project environment; only scripts/fetch_and_build.py needs it to read the two freezer Parquet extracts; runtime and wheel do not depend on it)"
     },
     "public_entrypoints": {
       "engine": "data_acquisition:AcquisitionEngine",
@@ -151,6 +174,8 @@
     "third_party_notices": "groups/data_acquisition/src/data_acquisition/datasets/THIRD_PARTY_NOTICES.md",
     "builder": "groups/data_acquisition/scripts/fetch_and_build.py",
     "runtime_network_access": false,
+    "catalog_revision": "2026-12-28",
+    "profile_count": 5,
     "profiles": [
       {
         "profile_id": "lab_batch_distillation",
@@ -181,6 +206,26 @@
         "source_anomaly_windows": 0,
         "anomaly_injection_source": "synthetic_feature_shift",
         "source": "UCI id=447, CC-BY-4.0; unlabeled reference cycles"
+      },
+      {
+        "profile_id": "lab_ult_freezer_806016",
+        "equipment_class": "laboratory_equipment",
+        "signature": "实验室超低温冰箱-Revco-806016",
+        "feature_dim": 64,
+        "baseline_windows": 1454,
+        "source_anomaly_windows": 25,
+        "anomaly_injection_source": "source_anomaly",
+        "source": "online-engineer/ult-freezer-fault-detection commit 6dbfd3c…, results/day1/dev_806016.parquet, CC-BY-4.0 (upstream Figshare CC0); real physical device 806016; derived observable-warm labels"
+      },
+      {
+        "profile_id": "lab_ult_freezer_806269",
+        "equipment_class": "laboratory_equipment",
+        "signature": "实验室超低温冰箱-Revco-806269",
+        "feature_dim": 64,
+        "baseline_windows": 2637,
+        "source_anomaly_windows": 72,
+        "anomaly_injection_source": "source_anomaly",
+        "source": "online-engineer/ult-freezer-fault-detection commit 6dbfd3c…, results/day1/dev_806269.parquet, CC-BY-4.0 (upstream Figshare CC0); real physical device 806269; derived observable-warm labels"
       }
     ]
   },
@@ -230,12 +275,12 @@
     "shared_architecture_guide": "ASSET_MANAGEMENT_FOR_LLM.md"
   },
   "verification": {
-    "last_audited_on": "2026-12-25",
+    "last_audited_on": "2026-12-28",
     "test_working_directory": "groups/data_acquisition",
     "test_command": "C:\\Users\\ffbzl\\miniconda3\\python.exe -X utf8 -m unittest discover -s tests -v",
-    "tests_passed": 45,
+    "tests_passed": 48,
     "tests_failed": 0,
-    "tests_seconds_approx": 17,
+    "tests_seconds_approx": 13,
     "test_modules": [
       "tests/test_datasets.py",
       "tests/test_features.py",
@@ -245,8 +290,13 @@
     ],
     "real_model_layer_integration": "passed (model_layer 0.1.1, scikit-learn 1.9.1)",
     "detached_background_process_and_cli": "passed",
-    "wheel_build_and_isolated_import_with_datasets": "passed (lab_equipment_data_acquisition-0.1.0-py3-none-any.whl, 1,150,760 bytes)",
-    "fresh_cache_download_and_rebuild": "passed (all three coarse SHA-256 values reproduced)",
+    "wheel_build_and_isolated_import_with_datasets": "passed (lab_equipment_data_acquisition-0.1.0-py3-none-any.whl, 2,246,481 bytes; wheel contains all 5 coarse snapshots; isolated import listed 5 profiles and loaded 806016/806269 with expected dimensions/window counts)",
+    "builder_rebuild": "passed on 2026-12-28 with pyarrow 27.0.0 outside the project environment; five coarse SHA-256 values reproduced; cached sources and new parquet files checksum-verified",
+    "fresh_cache_download_and_rebuild": "passed on 2026-12-28 from a fresh external cache after adding download retries and an automatic system-curl fallback for intermittent Python urllib TLS EOF; all five source hashes verified and all five coarse SHA-256 values reproduced (initial three also passed fresh on 2026-12-25)",
+    "downstream_regression": {
+      "work_order_0.1.0": "24 tests passed (3.1 s); no changes to work_order",
+      "frontend_0.2.0_python": "8 tests passed on full rerun (32.2 s); first run had all 8 test bodies OK but a transient Windows temp-log teardown PermissionError; no changes to frontend"
+    },
     "audit_result": "passed_with_declared_limits"
   }
 }

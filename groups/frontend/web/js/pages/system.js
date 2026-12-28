@@ -10,6 +10,8 @@ const ACTION_LABELS = {
   "models.promote": "转正模型",
   "models.readapt": "再适应阈值",
   "models.fallback": "切换模型版本",
+  "models.training_anomaly": "声明训练异常",
+  "models.fine_tune": "提交模型反馈",
   "acquisition.start_device": "启动设备输入流",
   "acquisition.stop_device": "停止设备输入流",
   "acquisition.inject_anomaly": "注入异常候选",
@@ -110,7 +112,7 @@ export function openServicesModal(ctx, { onGatewayStopped } = {}) {
       </div>
       <div class="service-list">${processes.map(processCard).join("")}</div>
       <div class="runtime-grid">
-        <div><span>前端网关</span><strong>v${escapeHtml(gateway.version || "0.2.0")} · PID ${escapeHtml(gateway.pid || "—")}</strong></div>
+        <div><span>前端网关</span><strong>v${escapeHtml(gateway.version || "0.3.0")} · PID ${escapeHtml(gateway.pid || "—")}</strong></div>
         <div><span>模型底层 / scikit-learn</span><strong>${escapeHtml(runtime.model_layer_version || "—")} / ${escapeHtml(runtime.sklearn_version || "—")}</strong></div>
         <div><span>数据获取模块</span><strong>${escapeHtml(runtime.data_acquisition_version || "—")}</strong></div>
         <div class="runtime-wide"><span>运行数据目录（仓库外）</span><strong class="mono-small">${escapeHtml(runtime.data_dir || "—")}</strong></div>

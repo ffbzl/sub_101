@@ -36,6 +36,32 @@ export function formatInterval(value) {
   return `${number.toFixed(2)} 秒`;
 }
 
+export function formatRemainingSeconds(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 0) return "—";
+  const total = Math.floor(number);
+  if (total <= 0) return "少于 1 秒";
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  if (days > 0) return `${days} 天 ${hours} 小时`;
+  if (hours > 0) return `${hours} 小时 ${minutes} 分`;
+  if (minutes > 0) return `${minutes} 分 ${seconds} 秒`;
+  return `${seconds} 秒`;
+}
+
+export function promotionModeLabel(mode) {
+  return (
+    {
+      manual: "管理员手动转正",
+      auto_24h: "24 小时自动转正",
+      legacy: "旧版成果",
+    }[mode] || mode || "—"
+  );
+}
+
 function asDate(value) {
   if (!value) return null;
   const date = value instanceof Date ? value : new Date(value);

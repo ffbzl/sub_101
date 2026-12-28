@@ -70,11 +70,12 @@ function pageHeader(ctx) {
   </section>`;
 }
 
-function sourceBanner() {
+function sourceBanner(profileCount) {
+  const countLabel = profileCount > 0 ? `${profileCount} 份预保存配置` : "预保存配置";
   return `<section class="source-banner">
     <span class="source-banner-icon">${icon("layers", { size: 22 })}</span>
     <div>
-      <h2>三份预保存配置 · 运行时不联网</h2>
+      <h2>${escapeHtml(countLabel)} · 运行时不联网</h2>
       <p>数据仅用于开发联调，界面不展示原始特征矩阵。源标签只用于追溯；真正送入模型的是归一化后的定长数值特征。标记为“泛机械设备”的配置不冒充实验室设备。</p>
     </div>
     <span class="source-badge">${icon("lock", { size: 14 })}本地数据</span>
@@ -112,11 +113,11 @@ export async function mountDatasets(container, ctx) {
       body = `<div class="profile-grid">${profiles.map(profileCard).join("")}</div>`;
     }
     container.innerHTML = `${pageHeader(ctx)}
-      ${sourceBanner()}
+      ${sourceBanner(profiles.length)}
       ${error && profiles.length ? `<div class="callout callout-warning"><span class="callout-icon">${icon("alert", { size: 17 })}</span><div><strong>刷新失败，正在显示上一次读取结果</strong><span>${escapeHtml(error)}</span></div></div>` : ""}
       ${body}
       <div class="data-footnote">
-        <span>${icon("info", { size: 14 })}前端模块 v0.2.0 · 仅通过公开接口读取配置、模型与事件，不修改数据获取模块的清单或快照。</span>
+        <span>${icon("info", { size: 14 })}前端模块 v0.3.0 · 仅通过公开接口读取配置、模型与事件，不修改数据获取模块的清单或快照。</span>
         <span>来源链接需主动点击才会访问外部网络；平台运行时不发起外部请求。</span>
       </div>`;
   }

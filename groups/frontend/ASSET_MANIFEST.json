@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "asset_id": "frontend",
-  "title": "实验室设备异常监测平台用户前端（本地 Web 网关、身份入口、模型控制、数据可视化与工单维修整合）",
+  "title": "实验室设备异常监测平台用户前端（本地 Web 网关、身份入口、模型控制与反馈、数据可视化与工单维修整合）",
   "owner_group": "前端小组",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "status": "ready_for_integration",
   "root": "groups/frontend",
   "write_boundary": [
@@ -30,13 +30,15 @@
       "asset": "model_layer",
       "root": "groups/model_layer",
       "verified_version": "0.1.1",
-      "interface": "仅 model_layer 顶层公开导出：ModelManager 的 process/promote/readapt/fallback/list_models/get_model/list_artifacts/close、ModelConfig、公开结果对象/异常；不导入私有成员，不直接读写 registry.json/artifacts/training",
+      "verified_feature_revision": "2026-12-28",
+      "interface": "仅 model_layer 顶层公开导出：ModelManager 的 process/promote/readapt/fallback/fine_tune/declare_training_error/list_models/get_model/list_artifacts/close、ModelConfig、公开结果对象/异常、FeedbackType 与自动转正/标签字段；通过 hasattr/callable 做能力探测。不导入私有成员，不直接读写 registry.json/artifacts/training/feedback",
       "integration_doc": "groups/model_layer/docs/LLM_INTEGRATION.md"
     },
     {
       "asset": "data_acquisition",
       "root": "groups/data_acquisition",
       "verified_version": "0.1.0",
+      "verified_catalog_revision": "2026-12-28",
       "interface": "仅 data_acquisition 顶层公开的 DatasetCatalog、AcquisitionEngine、SampleEvent 与 error 类型；通过嵌入式公开 ticker 和公开 model_port 协议调用模型 process，不使用独立调试服务作为控制面，不暴露 /dev/promote",
       "integration_doc": "groups/data_acquisition/docs/INTEGRATION.md"
     },
@@ -121,7 +123,12 @@
     "password_storage": false,
     "sessions": "内存会话，12 小时有效；Cookie HttpOnly + SameSite=Strict + CSRF",
     "event_history": "数据获取宿主内存最多 200 条，宿主重启清空",
-    "model_state": "由 model_layer 公开 storage_dir 持久化（registry.json/artifacts/training 只归模型层读写）",
+    "model_state": "由 model_layer 公开 storage_dir 持久化（registry.json/artifacts/training/feedback 只归模型层读写）；registry/artifacts schema 1→2 与 format 1→2 的兼容迁移完全由模型层实现",
+    "model_capabilities": [
+      "auto_promote_24h",
+      "training_anomaly",
+      "feedback_fine_tune"
+    ],
     "work_order_state": "由 work_order 0.1.0 的 WorkOrderSystem 管理并原子写入 work_order/store.json；网关为唯一写者"
   },
   "roles": [
@@ -136,6 +143,8 @@
       "models.promote",
       "models.readapt",
       "models.fallback",
+      "models.training_anomaly",
+      "models.fine_tune",
       "acquisition.read",
       "acquisition.control",
       "system.read",
@@ -149,6 +158,8 @@
       "models.promote",
       "models.readapt",
       "models.fallback",
+      "models.training_anomaly",
+      "models.fine_tune",
       "acquisition.read",
       "acquisition.control",
       "system.read",
@@ -226,6 +237,8 @@
     "POST /api/models/promote",
     "POST /api/models/readapt",
     "POST /api/models/fallback",
+    "POST /api/models/training-errors",
+    "POST /api/models/fine-tune",
     "GET /api/profiles",
     "GET /api/acquisition/status",
     "GET /api/acquisition/history",
@@ -272,11 +285,11 @@
   ],
   "pages": [
     "监测总览",
-    "模型管理",
-    "数据接入",
-    "监测分析",
+    "模型管理（自动转正期限/来源、异常标签、反馈次数）",
+    "数据接入（训练手动报错、预测反馈、5 个预置配置）",
+    "监测分析（事件明细模型反馈列）",
     "工单与维修（设备健康/告警中心/维修工单/维修团队/维修统计）",
-    "数据集与来源",
+    "数据集与来源（5 个预置配置，4 实验室设备 + 1 泛机械设备）",
     "站内通知（顶栏弹窗）",
     "后台服务（模态）",
     "身份入口（登录/注册）"
@@ -315,22 +328,25 @@
     "last_audited_on": "2026-12-28",
     "test_working_directory": "groups/frontend",
     "python_test_command": "C:\\Users\\ffbzl\\miniconda3\\python.exe -X utf8 -m unittest discover -s tests -v",
-    "python_tests_total": 8,
-    "python_tests_passed": 8,
+    "python_tests_total": 10,
+    "python_tests_passed": 10,
     "python_tests_failed": 0,
     "python_test_modules": [
       "tests/test_auth_gateway.py (6 tests)",
       "tests/test_end_to_end.py (1 test)",
+      "tests/test_model_features_integration.py (2 tests)",
       "tests/test_work_order_integration.py (1 test)"
     ],
     "node_unit_command": "node --test tests/utils.test.mjs",
-    "node_unit_tests_passed": 5,
+    "node_unit_tests_passed": 6,
     "browser_e2e_command": "npm --prefix tests run test:e2e",
     "browser_e2e_checks_passed": 15,
     "browser_work_order_e2e_command": "C:\\Users\\ffbzl\\miniconda3\\python.exe -X utf8 tests/run_workorders_e2e.py",
     "browser_work_order_e2e_checks_passed": 8,
+    "browser_model_features_e2e_command": "C:\\Users\\ffbzl\\miniconda3\\python.exe -X utf8 tests/run_model_features_e2e.py",
+    "browser_model_features_e2e_checks_passed": 8,
     "browser": "Chrome 158.0.8127.38 (headless), playwright-core 1.66.1; 1440×1000 desktop + 390×844 mobile overflow check",
-    "mobile_check": "工单与维修五个标签页在 390×844 下均无横向溢出；既有身份入口/总览/模型管理/数据接入/数据集检查通过",
+    "mobile_check": "工单与维修五个标签页、模型管理新字段、数据接入反馈按钮、监测分析反馈列与 5 个数据配置卡片在 390×844 下无页面横向溢出；既有身份入口/总览检查保持通过",
     "real_model_layer_integration": "passed (model_layer 0.1.1, data_acquisition 0.1.0, work_order 0.1.0, scikit-learn 1.9.1)",
     "default_runtime_model_verification": {
       "data_dir": "%LOCALAPPDATA%/LabMonitorData/frontend",
@@ -364,7 +380,25 @@
       },
       "final_streams": []
     },
-    "launcher_verified": "实际以 LabMonitor.exe 启动并在 4.6s 内健康；二次启动约 1.0s 复用同一网关；清除运行目录后完整 E2E 通过；0.2.0 默认数据验证再次实际重启",
+    "legacy_runtime_upgrade_check": {
+      "mode": "逐项复制默认 users.json/audit.jsonl/model_store/work_order 到隔离目录后启动 0.3.0 代码",
+      "model_status": "active",
+      "model_version": 1,
+      "promotion_mode": "legacy",
+      "work_order_health": {
+        "available": true,
+        "score": 100.0,
+        "band": "healthy",
+        "observation_count": 3
+      },
+      "profiles_visible": 5,
+      "prediction_after_upgrade": {
+        "outcome_kind": "prediction",
+        "model_version": 1,
+        "ok": true
+      }
+    },
+    "launcher_verified": "实际以 LabMonitor.exe 启动并在 4.6s 内健康；二次启动约 1.0s 复用同一网关；清除运行目录后完整 E2E 通过；0.2.0/0.3.0 默认数据验证再次实际重启",
     "screenshots": [
       "docs/screenshots/01-auth.png",
       "docs/screenshots/02-register.png",
@@ -381,14 +415,17 @@
       "docs/screenshots/13-workorders-health.png",
       "docs/screenshots/14-workorders-alerts.png",
       "docs/screenshots/15-workorders-order.png",
-      "docs/screenshots/16-workorders-stats.png"
+      "docs/screenshots/16-workorders-stats.png",
+      "docs/screenshots/17-model-training-feedback.png",
+      "docs/screenshots/18-model-feedback-applied.png"
     ],
     "audit_result": "passed_with_declared_limits"
   },
   "known_limits": [
     "本机身份无密码，仅适用于开发/演示，不是生产鉴权",
     "启动器依赖本机 Python 3.11+ 与 scikit-learn 1.9.1，不是自带运行时的独立安装包",
-    "三份预保存数据配置；数据获取事件历史仅在宿主内存（最多 200 条），宿主重启清空；后台工单同步约每秒一次，滚出历史窗口的事件无法找回",
+    "数据获取当前 5 份预保存配置（4 实验室设备 + 1 泛机械设备，含两台超低温冰箱）；事件历史仅在宿主内存（最多 200 条），宿主重启清空；后台工单同步约每秒一次，滚出历史窗口的事件无法找回",
+    "24 小时自动转正为懒触发（到期后下一次模型初始化/查询/输入）；近期预测反馈查找表默认每模型 512 条 FIFO，旧 sample_id 返回 404；每次反馈（含 applied=false）都会生成新版本；训练样本若早于 200 条事件历史则前端无法定位样本 ID",
     "工单采用 work_order 0.1.0 默认策略且只读展示；备件更换只登记、不扣库存；不提供独立维保计划、备件库存/成本、设备台账、报表审批或定时再适应调度",
     "工单状态单写者、无跨进程写锁；同一存储目录只能由一个网关写入，多标签页共享后台且无多租户隔离",
     "网关/宿主只绑定回环地址，无速率限制与 TLS；不得暴露到外网",

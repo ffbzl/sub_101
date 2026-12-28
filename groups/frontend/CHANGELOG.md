@@ -1,5 +1,32 @@
 # 版本记录
 
+## 0.3.0 — 2026-12-28
+
+按模型层 `0.1.1`（2026-12-28 功能增量）公开文档适配 24 小时自动转正、训练期手动异常声明与预测反馈微调，并同步数据获取目录扩充到 5 个预置配置。
+
+### 新增
+
+- 模型管理展示 `auto_promote_at`、`auto_promote_remaining_seconds` 倒计时与 `promotion_mode` 来源（管理员手动转正 / 24 小时自动转正 / 旧版成果）；明确说明到期后的下一次查询或输入才触发懒自动转正。
+- 展示 `dataset_has_anomalies`、`training_anomaly_count`、`feedback_count`；成果版本表新增标签/反馈列，当前激活成果与旧成果保留各自快照。
+- “数据接入”的最近事件与“监测分析”的事件明细新增模型反馈操作：训练回执显示“手动报错”，预测记录在反馈可用时显示“正常值报错”“异常漏报”；预测查找表不可用时显示“反馈暂不可用”而不显示按钮。
+- 反馈按钮使用模型回执中的真实 `sample_id`（训练样本 ID 转正后仍可用；预测 ID 来自 `predictions[].sample_id`），按回执原样提交；模型层返回的样本过期/未知、存储不可用、状态不符等错误有中文提示。
+- 模型宿主新增 `/rpc/declare-training-error`、`/rpc/fine-tune` 白名单端点，补齐 `InvalidFeedbackTypeError`、`FeedbackRequestError`、`UnknownSampleError`、`FeedbackStoreError` 的错误映射；私有 `/health` 通过能力探测返回 `auto_promote_24h`、`training_anomaly`、`feedback_fine_tune`，网关 `runtime.model_capabilities` 可观测。
+- 网关新增管理员权限 `models.training_anomaly`、`models.fine_tune` 与 `POST /api/models/training-errors`、`POST /api/models/fine-tune`；写操作与失败尝试写入 `audit.jsonl`（`models.training_anomaly`、`models.fine_tune`），维修人员调用返回 403。
+- 适配数据获取目录扩充：数据集与来源页动态显示 5 个预置配置（新增 Revco 超低温冰箱 `806016` / `806269`，四个实验室设备 + 一个泛机械设备），不再硬编码“三份”。
+- 新增 `web/js/model_feedback.js` 统一模型反馈按钮渲染、确认对话框与提交逻辑；`ui.js` 事件表支持可选的反馈列。
+
+### 测试与验证
+
+- Python `unittest` 共 **10 项通过**：6 项身份/权限/静态安全 + 1 项真实模型/数据主链路 + 2 项模型新功能集成 + 1 项工单全链路。新测试覆盖训练样本 ID、训练异常声明幂等、自动转正到期模型在模型宿主启动时恢复为 `auto_24h`、两类反馈导致阈值双向变化、回退恢复反馈快照、旧运行数据升级预测、各错误码与权限/审计。
+- Node 纯函数/图表单测 **6 项通过**（新增自动转正倒计时与转正来源标签）。
+- 主流程 Chrome E2E **15 项通过**（更新为 5 个数据配置并检查维修人员无反馈按钮）；工单 Chrome E2E **8 项通过**；新增模型新功能 Chrome E2E **8 项通过**，生成 `17-model-training-feedback.png`、`18-model-feedback-applied.png`。
+- 旧默认运行目录的隔离副本以新版代码启动：原 active v1 模型按 `legacy` 兼容读取、成果字段补齐、工单健康快照仍为 100/健康，5 个配置可见，旧模型仍可直接返回 `prediction v1`。
+- 默认运行目录最终平滑重启到 `frontend 0.3.0`，保留原管理员、模型 active v1 与服务状态；未重置用户数据。
+
+### 文档
+
+- `README.md`、`OWNERS.md`、`docs/API.md`、`docs/ARCHITECTURE.md`、`docs/USER_GUIDE.md`、`docs/SELF_AUDIT.md`、`ASSET_MANIFEST.json` 同步；新增模型管理截图 17–18。
+
 ## 0.2.0 — 2026-12-28
 
 按用户要求把工单与维修模块整合进前端，并验证已有训练样本的模型转正后可对后续输入产生预测、健康度与告警同步生成。

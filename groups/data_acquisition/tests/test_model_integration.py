@@ -156,6 +156,47 @@ class RealModelLayerIntegrationTests(unittest.TestCase):
             finally:
                 port.close()
 
+    def test_two_new_ult_freezer_profiles_are_model_ready_with_source_anomaly(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="da_real_freezers_") as temporary:
+            port = ModelLayerPort.open(Path(temporary) / "model_store")
+            try:
+                clock = ManualClock()
+                engine = AcquisitionEngine(
+                    self.catalog,
+                    port,
+                    interval_seconds=1.0,
+                    seed=2026,
+                    clock=clock,
+                    wall_clock=fixed_wall_clock,
+                )
+                signatures: set[str] = set()
+                for profile_id in ("lab_ult_freezer_806016", "lab_ult_freezer_806269"):
+                    event = engine.start_device(profile_id)
+                    signatures.add(event.signature)
+                    self.assertEqual(event.feature_dim, 64)
+                    self.assertEqual(event.outcome_kind, "training")
+                    self.assertIn("806016" if "806016" in profile_id else "806269", event.signature)
+                    for _ in range(24):
+                        clock.value += 1.0
+                        events = engine.tick()
+                        self.assertEqual(len(events), 1)
+                        self.assertEqual(events[0].outcome_kind, "training")
+                    activation = port.promote_for_debug(event.signature)
+                    self.assertEqual(activation["version"], 1)
+                    injected = engine.inject_anomaly(stream_id=event.stream_id)
+                    self.assertTrue(injected.ok)
+                    self.assertEqual(injected.input_kind, "anomaly")
+                    self.assertEqual(injected.provenance, "source_anomaly")
+                    self.assertEqual(injected.source_label, 1)
+                    self.assertEqual(injected.outcome_kind, "prediction")
+                    record = injected.outcome["predictions"][0]
+                    self.assertIsInstance(record["is_anomaly"], bool)
+                    self.assertTrue(math.isfinite(record["anomaly_score"]))
+                    engine.stop_device(event.stream_id)
+                self.assertEqual(len(signatures), 2)
+            finally:
+                port.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -23,7 +23,9 @@ def main() -> int:
             file=sys.stderr,
         )
         return 2
-    with tempfile.TemporaryDirectory(prefix="lab-monitor-workorders-e2e-") as tmp:
+    with tempfile.TemporaryDirectory(
+        prefix="lab-monitor-workorders-e2e-", ignore_cleanup_errors=True
+    ) as tmp:
         gateway = GatewayProcess(tmp, services=True, timeout=45)
         try:
             env = os.environ.copy()

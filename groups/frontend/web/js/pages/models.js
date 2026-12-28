@@ -6,8 +6,10 @@ import {
   formatDateTime,
   formatNumber,
   formatPercent,
+  formatRemainingSeconds,
   formatScore,
   modelStatusInfo,
+  promotionModeLabel,
 } from "../utils.js";
 
 function metricTile(label, value, extraClass = "") {
@@ -31,6 +33,8 @@ export async function mountModels(container, ctx) {
   const canPromote = ctx.can("models.promote");
   const canReadapt = ctx.can("models.readapt");
   const canFallback = ctx.can("models.fallback");
+  const canTrainingAnomaly = ctx.can("models.training_anomaly");
+  const canFineTune = ctx.can("models.fine_tune");
   const state = {
     models: [],
     selected: null,
@@ -45,13 +49,13 @@ export async function mountModels(container, ctx) {
       <div>
         <p class="eyebrow">MODELS &amp; THRESHOLDS</p>
         <h1>模型管理</h1>
-        <p class="page-subtitle">查看设备-模型表、转正训练中的模型、只重算阈值地再适应，或在现存成果之间切换。</p>
+        <p class="page-subtitle">查看设备-模型表、转正或等待训练模型自动转正、只重算阈值地再适应，或在现存成果之间切换；管理员可通过事件反馈微调阈值。</p>
       </div>
       <div class="page-actions">
         <button type="button" class="btn btn-secondary" data-action="refresh-models">${icon("refresh", { size: 16 })}刷新模型</button>
       </div>
     </section>
-    ${!canTraining ? `<div class="callout callout-info readonly-banner"><span class="callout-icon">${icon("lock", { size: 17 })}</span><div><strong>只读视图 · 维修人员</strong><span>当前身份仅可查看运行中模型与现存成果，不能查看训练中模型，也不能调用转写、再适应或回退接口。</span></div></div>` : ""}
+    ${!canTraining ? `<div class="callout callout-info readonly-banner"><span class="callout-icon">${icon("lock", { size: 17 })}</span><div><strong>只读视图 · 维修人员</strong><span>当前身份仅可查看运行中模型与现存成果，不能查看训练中模型，也不能执行转正、异常声明、反馈微调、再适应或回退操作。</span></div></div>` : ""}
     <div id="models-notice"></div>
     <div class="models-layout">
       <aside class="panel model-browser">
@@ -208,6 +212,15 @@ export async function mountModels(container, ctx) {
       : formatNumber(model.training_samples);
     const config = model.config || {};
     const configText = `n_estimators=${config.n_estimators ?? "—"} · 初始污染率=${(Number(config.contamination ?? 0) * 100).toFixed(2).replace(/\.00$/, "")}% · random_state=${config.random_state ?? "None"}`;
+    const trainingAnomalyCount = Number(model.training_anomaly_count || 0);
+    const feedbackCount = Number(model.feedback_count || 0);
+    const datasetHasAnomalies = Boolean(model.dataset_has_anomalies) || trainingAnomalyCount > 0;
+    const autoPromoteAt = model.auto_promote_at || "";
+    const autoRemaining = formatRemainingSeconds(model.auto_promote_remaining_seconds);
+    const modeLabel = promotionModeLabel(model.promotion_mode);
+    const autoDeadlineCopy = autoPromoteAt
+      ? `首次接收数据满 24 小时后，会在 <strong>${escapeHtml(formatDateTime(autoPromoteAt))}</strong> 到期后的下一次模型查询或数据输入时自动拟合并生成 v1（当前约剩余 ${escapeHtml(autoRemaining)}）。`
+      : "首次接收数据满 24 小时后，会在下一次模型查询或数据输入时自动拟合并生成 v1。";
 
     let actions = "";
     if (active && !missing && canReadapt) {
@@ -227,8 +240,11 @@ export async function mountModels(container, ctx) {
     if (!active) {
       stateNote = `<div class="callout callout-info detail-callout">
         <span class="callout-icon">${icon("info", { size: 17 })}</span>
-        <div><strong>模型仍在训练期</strong><span>它只接收并累积训练样本，不产生对外预测，也不存在可回退的版本成果。管理员确认样本充分后可执行转正；转正时拟合一次孤立森林并计算初始阈值，生成 v1。</span></div>
+        <div><strong>模型仍在训练期</strong><span>它只接收并累积训练样本，不产生对外预测，也不存在可回退的版本成果。管理员可提前手动转正；${autoDeadlineCopy}</span></div>
       </div>`;
+      if (canTrainingAnomaly) {
+        stateNote += `<div class="callout callout-info detail-callout"><span class="callout-icon">${icon("info", { size: 17 })}</span><div><strong>训练期手动报错</strong><span>可在“数据接入”或“监测分析”的事件明细中，对一条训练回执点击“手动报错”。标为异常的样本会在转正时参与阈值校准；手动报错不会暂停或重置 24 小时自动转正期限，重复声明同一条样本是幂等的。</span></div></div>`;
+      }
     } else if (missing) {
       stateNote = `<div class="callout callout-danger detail-callout">
         <span class="callout-icon">${icon("alert", { size: 17 })}</span>
@@ -237,22 +253,23 @@ export async function mountModels(container, ctx) {
     } else {
       stateNote = `<div class="callout callout-success detail-callout">
         <span class="callout-icon">${icon("checkCircle", { size: 17 })}</span>
-        <div><strong>运行中 · 正在使用 v${escapeHtml(currentVersion)}</strong><span>再适应只重算阈值，不重新拟合孤立森林；每次调用都会保存一个递增版本，旧成果不会被主动删除。回退只切换当前激活指针，不消费新版本号。</span></div>
+        <div><strong>运行中 · 正在使用 v${escapeHtml(currentVersion)}</strong><span>成果来源：${escapeHtml(modeLabel)}。再适应与模型反馈都只调整阈值，不重新拟合孤立森林；每次调用都会保存一个递增版本，旧成果不会被主动删除。回退只切换当前激活指针，不消费新版本号。${canFineTune ? "管理员可在“数据接入”或“监测分析”的事件明细中提交正常值报错或异常漏报。" : ""}</span></div>
       </div>`;
     }
 
     const artifactsMarkup = artifacts.length
       ? `<div class="table-wrap artifact-table"><table class="data-table">
-          <thead><tr><th>版本</th><th>阈值</th><th>污染率</th><th>训练样本</th><th>创建时间</th><th>操作</th></tr></thead>
+          <thead><tr><th>版本</th><th>阈值</th><th>污染率</th><th>训练样本</th><th>标签 / 反馈</th><th>创建时间</th><th>操作</th></tr></thead>
           <tbody>
             ${artifacts
               .map((artifact) => {
                 const current = active && artifact.version === currentVersion;
                 return `<tr class="${current ? "is-current-row" : ""}">
-                  <td><div class="cell-primary cell-mono">v${escapeHtml(artifact.version)}</div>${current ? `<div class="cell-sub">当前激活</div>` : ""}</td>
+                  <td><div class="cell-primary cell-mono">v${escapeHtml(artifact.version)}</div><div class="cell-sub">${current ? "当前激活 · " : ""}${escapeHtml(promotionModeLabel(artifact.promotion_mode))}</div></td>
                   <td><span class="cell-mono">${escapeHtml(formatScore(artifact.threshold))}</span></td>
                   <td><span class="cell-mono">${escapeHtml(formatPercent(artifact.contamination, 2))}</span></td>
                   <td><span class="cell-mono">${escapeHtml(formatNumber(artifact.training_samples))}</span></td>
+                  <td><div class="cell-sub">异常标签 ${escapeHtml(formatNumber(artifact.training_anomaly_count || 0))} · 反馈 ${escapeHtml(formatNumber(artifact.feedback_count || 0))}</div></td>
                   <td><span class="cell-mono">${escapeHtml(formatDateTime(artifact.created_at))}</span></td>
                   <td>${
                     current
@@ -275,6 +292,10 @@ export async function mountModels(container, ctx) {
           <div class="detail-tags">
             <span class="badge badge-${info.tone}">${escapeHtml(info.label)}</span>
             ${missing ? `<span class="badge badge-danger">成果缺失</span>` : ""}
+            ${datasetHasAnomalies ? `<span class="badge badge-warning">含手动异常标签</span>` : ""}
+            ${feedbackCount > 0 ? `<span class="badge badge-info">反馈 ${escapeHtml(feedbackCount)}</span>` : ""}
+            ${active && model.promotion_mode ? `<span class="badge badge-neutral">${escapeHtml(modeLabel)}</span>` : ""}
+            ${!active && autoPromoteAt ? `<span class="badge badge-info">24 小时自动转正</span>` : ""}
             <span class="badge badge-neutral">${escapeHtml(model.feature_dim ? `${model.feature_dim} 维特征` : "特征维度未定")}</span>
           </div>
           <p class="detail-kicker">设备签名</p>
@@ -300,6 +321,8 @@ export async function mountModels(container, ctx) {
       </div>
       <div class="model-info-grid">
         <div class="info-note"><span class="info-label">创建配置</span><p>${escapeHtml(configText)}</p></div>
+        <div class="info-note"><span class="info-label">自动转正与来源</span><p>${active ? `转正来源：${escapeHtml(modeLabel)}${model.promotion_mode === "auto_24h" && autoPromoteAt ? `；自动转正期限 ${escapeHtml(formatDateTime(autoPromoteAt))}（仅用于溯源，不会再次触发）` : ""}` : `自动转正期限：${autoPromoteAt ? escapeHtml(formatDateTime(autoPromoteAt)) : "—"}（约剩余 ${escapeHtml(autoRemaining)}）`}</p></div>
+        <div class="info-note"><span class="info-label">异常标签与反馈</span><p>训练异常标签 ${escapeHtml(formatNumber(trainingAnomalyCount))} 条 · 数据集${datasetHasAnomalies ? "已声明含异常" : "未声明异常"} · 当前成果反馈 ${escapeHtml(formatNumber(feedbackCount))} 条</p></div>
         <div class="info-note"><span class="info-label">原始结果语义</span><p><code>anomaly_score</code> 可能为负，不是概率；判异使用模型返回的 <code>is_anomaly</code> 与对应版本的阈值。</p></div>
       </div>`;
   }

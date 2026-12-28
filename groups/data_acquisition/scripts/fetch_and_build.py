@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Reproducibly fetch the three public sources and rebuild the coarse snapshots.
+"""Reproducibly fetch the public sources and rebuild the coarse snapshots.
 
 This is a development-time builder.  The runtime package only reads the
 resulting pre-saved coarse tables and never needs network access.
+
+The two ULT-freezer extracts are Parquet files; rebuilding them needs the
+optional ``pyarrow`` package in addition to numpy.  The runtime package itself
+does not need pyarrow.
 
 Example (from the group root):
     python scripts/fetch_and_build.py --cache-dir D:\\dataset_cache
@@ -12,12 +16,17 @@ from __future__ import annotations
 
 import argparse
 import csv
+from datetime import datetime, timedelta
 import gzip
 import hashlib
+import http.client
 import io
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
+import time
 import urllib.request
 from typing import Any, Iterable
 import zipfile
@@ -29,6 +38,8 @@ DATASET_DIR = ROOT / "src" / "data_acquisition" / "datasets"
 COARSE_DIR = DATASET_DIR / "coarse"
 LICENSE_DIR = DATASET_DIR / "licenses"
 ACCESS_DATE = "2026-12-25"
+FREEZER_ACCESS_DATE = "2026-12-28"
+CATALOG_REVISION_DATE = "2026-12-28"
 
 SKAB_COMMIT = "b2c0d46c2971dcbfe71e26087b6d231998bb91c2"
 SKAB_ZIP = f"SKAB-{SKAB_COMMIT}.zip"
@@ -54,6 +65,65 @@ ZENODO_FILES = {
 UCI_ZIP = "hydraulic+system+condition+monitoring.zip"
 UCI_URL = "https://archive.ics.uci.edu/static/public/447/condition+monitoring+of+hydraulic+systems.zip"
 UCI_SHA256 = "24128aad2ee45eea7e6b63ebbd9992cdf25d0483a2cebefbfc13bc69079af1f2"
+
+FREEZER_COMMIT = "6dbfd3c3004a1669774fa7ddcc459a9342ed1795"
+FREEZER_REPO = "online-engineer/ult-freezer-fault-detection"
+FREEZER_VERSION = "v2.3 result extracts"
+FREEZER_MAX_GAP_SECONDS = 30 * 60
+FREEZER_FILES = {
+    "dev_806016.parquet": {
+        "path": "results/day1/dev_806016.parquet",
+        "sha256": "491b9393aab41e2d579fb85a39401f99a59f6cdae0152fa5ae50893d83e81ea5",
+        "size": 8936690,
+        "device_id": "806016",
+    },
+    "dev_806269.parquet": {
+        "path": "results/day1/dev_806269.parquet",
+        "sha256": "e4e154c2266b8766b15021c7102010c346f456db06d8e426d5b5409cca761d29",
+        "size": 9000817,
+        "device_id": "806269",
+    },
+}
+FREEZER_CHANNELS = [
+    ("rtd", "degC", "冷柜腔体温度 RTD（原始列 RTD）"),
+    ("suc1", "degC", "一级吸气温度（原始列 1st Suc.）"),
+    ("cond_air", "degC", "冷凝器进风温度（原始列 Cond. Air In）"),
+    ("evap_in", "degC", "蒸发器入口温度（原始列 Evap. In）"),
+    ("evap_out", "degC", "蒸发器出口温度（原始列 Evap. Out）"),
+    ("suc2", "degC", "二级吸气温度（原始列 2nd Suc.）"),
+    ("chil_water", "degC", "冷冻水入口温度（原始列 Chil. water In）"),
+    ("sump", "degC", "二级集液温度（原始列 2nd Sump）"),
+    ("he", "degC", "换热器温度（原始列 H.E.）"),
+    ("voltage", "V", "市电电压（原始列 Mains Voltage）"),
+    ("setpoint", "degC", "腔体温度设定值（原始列 SetPoint）"),
+    ("comp", "code", "清洁后的压缩机状态码：0=停，1=仅一级，3=两级均开（来源清洗规则）"),
+    ("state_raw", "code", "原始 State 位码（未解码；含低电压等状态位）"),
+    ("door_open", "count", "该分钟上报的开门事件计数（由来源清洗规则从原文 Event 提取）"),
+    ("door_s", "s", "该分钟上报的门关闭持续时间（由来源清洗规则从原文 Event 提取）"),
+    ("alarm", "count", "该分钟冷柜自身报警文本触发计数；不是维修报告故障标签"),
+]
+FREEZER_CHANNEL_NAMES = [item[0] for item in FREEZER_CHANNELS]
+FREEZER_INTEGER_CHANNELS = {"comp", "state_raw", "door_open", "alarm"}
+FREEZER_WARM_THRESHOLD_C = -60.0
+FREEZER_SLICES = [
+    {
+        "profile_id": "lab_ult_freezer_806016",
+        "device_id": "806016",
+        "file": "dev_806016.parquet",
+        "start": datetime(2012, 6, 15),
+        "end": datetime(2012, 11, 15),
+        "signature": "实验室超低温冰箱-Revco-806016",
+    },
+    {
+        "profile_id": "lab_ult_freezer_806269",
+        "device_id": "806269",
+        "file": "dev_806269.parquet",
+        "start": datetime(2015, 2, 1),
+        "end": datetime(2015, 7, 31),
+        "signature": "实验室超低温冰箱-Revco-806269",
+    },
+]
+
 DIST_SYSTEM = "batch_dist_ternary_butan-1-ol+propan-2-ol+water"
 DIST_OP = "operating_point_014"
 DIST_SENSORS_PREFIX = "01_Batch_Distillation_Plant_M-202210_Timeseries_Sensors/Operation/"
@@ -145,12 +215,51 @@ def download(url: str, destination: Path, expected_sha256: str, *, refresh: bool
     temporary = destination.with_suffix(destination.suffix + ".part")
     print(f"download {url}", flush=True)
     request = urllib.request.Request(url, headers={"User-Agent": "lab-data-acquisition-builder/0.1"})
-    with urllib.request.urlopen(request, timeout=180) as response, temporary.open("wb") as out:
-        while True:
-            block = response.read(1024 * 1024)
-            if not block:
-                break
-            out.write(block)
+    for attempt in range(1, 4):
+        try:
+            with urllib.request.urlopen(request, timeout=180) as response, temporary.open("wb") as out:
+                while True:
+                    block = response.read(1024 * 1024)
+                    if not block:
+                        break
+                    out.write(block)
+            break
+        except (OSError, EOFError, http.client.HTTPException) as exc:
+            temporary.unlink(missing_ok=True)
+            if attempt < 3:
+                print(f"download attempt {attempt} failed ({exc}); retrying", flush=True)
+                time.sleep(1.5 * attempt)
+                continue
+            # Some Windows Python installations intermittently end TLS reads
+            # early.  The system curl has a separate TLS stack and is a safe
+            # fallback; the bytes still have to pass the same SHA-256 check.
+            curl = shutil.which("curl")
+            if not curl:
+                raise
+            print(f"urllib failed after 3 attempts ({exc}); retrying with curl", flush=True)
+            completed = subprocess.run(
+                [
+                    curl,
+                    "-fL",
+                    "--retry",
+                    "3",
+                    "--retry-all-errors",
+                    "--max-time",
+                    "180",
+                    "-sS",
+                    "-o",
+                    str(temporary),
+                    url,
+                ],
+                check=False,
+            )
+            if completed.returncode != 0:
+                temporary.unlink(missing_ok=True)
+                raise RuntimeError(
+                    f"download failed with urllib ({exc}) and curl "
+                    f"(exit {completed.returncode})"
+                ) from exc
+            break
     actual = sha256_file(temporary)
     if actual.lower() != expected_sha256:
         temporary.unlink(missing_ok=True)
@@ -215,6 +324,13 @@ def ensure_sources(cache_dir: Path, *, refresh: bool) -> dict[str, Path]:
         for key, meta in pending.items():
             paths[key] = download(links[key], cache_dir / key, meta["sha256"], refresh=True)
     paths["uci"] = download(UCI_URL, cache_dir / UCI_ZIP, UCI_SHA256, refresh=refresh)
+    for filename, meta in FREEZER_FILES.items():
+        raw_url = (
+            f"https://raw.githubusercontent.com/{FREEZER_REPO}/{FREEZER_COMMIT}/{meta['path']}"
+        )
+        paths[filename] = download(
+            raw_url, cache_dir / filename, meta["sha256"], refresh=refresh
+        )
     return paths
 
 
@@ -597,10 +713,291 @@ def build_hydraulic(uci_zip: Path) -> dict[str, Any]:
     }
 
 
+def _floor_freezer_block(timestamp: datetime) -> datetime:
+    """Left edge of the 5-minute block containing ``timestamp``."""
+
+    return timestamp.replace(minute=(timestamp.minute // 5) * 5, second=0, microsecond=0)
+
+
+def _freezer_blocks(
+    path: Path, start: datetime, end: datetime
+) -> list[tuple[datetime, dict[str, object], str]]:
+    """Reduce one published minute-level freezer extract to 5-minute blocks.
+
+    A block's channel values come from its last original minute.  Its label is
+    derived from **all** original minutes in the block:
+
+    * ``1`` if any minute has chamber temperature ``rtd > -60 degC`` (warm);
+    * ``0`` if every minute is marked ``fit_ok`` by the source cleaning rules;
+    * blank (unknown) otherwise.
+
+    ``fit_ok`` is deliberately not a model channel: it is used only to carve
+    out a clean normal-regime baseline.  Service-report fault labels are not
+    present in these extracts and are not invented here.
+    """
+
+    try:
+        import pyarrow.parquet as pq
+    except ImportError as exc:  # pragma: no cover - depends on builder extras
+        raise RuntimeError(
+            "重建超低温冰箱快照需要可选构建依赖 pyarrow（运行包不需要）。"
+            "请先安装 pyarrow，例如：python -m pip install pyarrow"
+        ) from exc
+
+    table = pq.read_table(path)
+    required = {"Datetime", "rtd", "fit_ok", *FREEZER_CHANNEL_NAMES}
+    missing = sorted(required - set(table.column_names))
+    if missing:
+        raise RuntimeError(f"{path.name}: missing expected source columns {missing}")
+    timestamps: list[datetime] = table["Datetime"].to_pylist()
+    arrays = {
+        name: table[name].to_numpy(zero_copy_only=False) for name in required - {"Datetime"}
+    }
+    previous: datetime | None = None
+    for timestamp in timestamps:
+        if previous is not None and timestamp < previous:
+            raise RuntimeError(f"{path.name}: source timestamps are not monotonic")
+        previous = timestamp
+
+    blocks: list[tuple[datetime, dict[str, object], str]] = []
+    current_block: datetime | None = None
+    last_index = -1
+    warm_any = False
+    all_fit = True
+
+    def flush() -> None:
+        nonlocal current_block, last_index, warm_any, all_fit
+        if current_block is None:
+            return
+        label = "1" if warm_any else ("0" if all_fit else "")
+        values: dict[str, object] = {}
+        for name in FREEZER_CHANNEL_NAMES:
+            value = arrays[name][last_index]
+            values[name] = int(value) if name in FREEZER_INTEGER_CHANNELS else float(value)
+        blocks.append((current_block, values, label))
+
+    for index, timestamp in enumerate(timestamps):
+        if timestamp < start or timestamp >= end:
+            continue
+        block = _floor_freezer_block(timestamp)
+        if current_block is None:
+            current_block = block
+            last_index = index
+            warm_any = bool(arrays["rtd"][index] > FREEZER_WARM_THRESHOLD_C)
+            all_fit = bool(arrays["fit_ok"][index])
+            continue
+        if block != current_block:
+            flush()
+            current_block = block
+            last_index = index
+            warm_any = bool(arrays["rtd"][index] > FREEZER_WARM_THRESHOLD_C)
+            all_fit = bool(arrays["fit_ok"][index])
+            continue
+        last_index = index
+        warm_any = warm_any or bool(arrays["rtd"][index] > FREEZER_WARM_THRESHOLD_C)
+        all_fit = all_fit and bool(arrays["fit_ok"][index])
+    flush()
+    if not blocks:
+        raise RuntimeError(f"{path.name}: selected slice {start}..{end} has no rows")
+    return blocks
+
+
+def build_ult_freezer(path: Path, spec: dict[str, Any]) -> dict[str, Any]:
+    """Build one real freezer's coarse profile (two independent devices exist)."""
+
+    device_id = str(spec["device_id"])
+    profile_id = str(spec["profile_id"])
+    meta = FREEZER_FILES[str(spec["file"])]
+    blocks = _freezer_blocks(path, spec["start"], spec["end"])
+
+    rows: list[list[object]] = []
+    runs: list[dict[str, Any]] = []
+    segment_no = 0
+    current_run = ""
+    seq = -1
+    counts: dict[str, int] = {}
+    run_rows = 0
+    previous_block: datetime | None = None
+
+    for block_start, values, label in blocks:
+        new_segment = (
+            previous_block is None
+            or (block_start - previous_block) > timedelta(seconds=FREEZER_MAX_GAP_SECONDS)
+        )
+        if new_segment:
+            if current_run:
+                runs.append(
+                    {
+                        "run_id": current_run,
+                        "role": "mixed",
+                        "source_file": f"{meta['path']}#segment_{segment_no:02d}",
+                        "rows": run_rows,
+                        "label_counts": {
+                            "0": counts.get("0", 0),
+                            "1": counts.get("1", 0),
+                            "unknown": counts.get("", 0),
+                        },
+                    }
+                )
+            segment_no += 1
+            current_run = f"freezer_{device_id}_seg{segment_no:02d}"
+            seq = 0
+            counts = {"0": 0, "1": 0, "": 0}
+            run_rows = 0
+        else:
+            seq += 1
+        text_values: list[str] = []
+        for name in FREEZER_CHANNEL_NAMES:
+            value = values[name]
+            if name in FREEZER_INTEGER_CHANNELS:
+                text_values.append(str(int(value)))
+            else:
+                text_values.append(format(float(value), ".9g"))
+        rows.append(
+            [
+                current_run,
+                seq,
+                block_start.isoformat(sep=" "),
+                *text_values,
+                label,
+            ]
+        )
+        counts[label] = counts.get(label, 0) + 1
+        run_rows += 1
+        previous_block = block_start
+    if current_run:
+        runs.append(
+            {
+                "run_id": current_run,
+                "role": "mixed",
+                "source_file": f"{meta['path']}#segment_{segment_no:02d}",
+                "rows": run_rows,
+                "label_counts": {
+                    "0": counts.get("0", 0),
+                    "1": counts.get("1", 0),
+                    "unknown": counts.get("", 0),
+                },
+            }
+        )
+
+    output = COARSE_DIR / f"{profile_id}.csv.gz"
+    header = [
+        "source_run",
+        "seq",
+        "timestamp",
+        *FREEZER_CHANNEL_NAMES,
+        "label",
+    ]
+    digest = write_gzip_csv(output, header, rows)
+    file_url = (
+        f"https://github.com/{FREEZER_REPO}/blob/{FREEZER_COMMIT}/{meta['path']}"
+    )
+    source = {
+        "dataset_title": (
+            "Code and results for “Forecast Error and Operating Signals for Fault "
+            "Detection in Ultra-Low-Temperature Freezers” — results/day1/"
+            f"{meta['path'].split('/')[-1]}"
+        ),
+        "provider": (
+            "GitHub online-engineer/ult-freezer-fault-detection（Huang et al. 2023 "
+            "ULT 冰箱数据的公开派生提取；结果文件 CC-BY-4.0）"
+        ),
+        "url": file_url,
+        "repo_url": f"https://github.com/{FREEZER_REPO}/tree/{FREEZER_COMMIT}",
+        "version": FREEZER_VERSION,
+        "commit": FREEZER_COMMIT,
+        "authors": ["Chukwu, Victor Chimaobi", "Okonkwo, Boniface U.", "Chilaka, Rosemary Chinomso"],
+        "citation": (
+            "Chukwu, V.C.; Okonkwo, B.U.; Chilaka, R.C. (2026). Code and results for "
+            "“Forecast Error and Operating Signals for Fault Detection in "
+            "Ultra-Low-Temperature Freezers”, v2.3, pinned commit "
+            f"{FREEZER_COMMIT}. Derived from Huang et al. (2023), Scientific Data 10, "
+            "888, doi:10.1038/s41597-023-02808-6 (Figshare "
+            "doi:10.6084/m9.figshare.24033324.v1, CC0)."
+        ),
+        "original_dataset_title": (
+            "Labelled dataset for Ultra-Low Temperature Freezer to aid dynamic "
+            "modelling & fault detection and diagnostics"
+        ),
+        "original_dataset_doi": "10.6084/m9.figshare.24033324.v1",
+        "paper_doi": "10.1038/s41597-023-02808-6",
+        "original_dataset_authors": [
+            "Huang, Tao",
+            "Nøstvik, Silas",
+            "Bacher, Peder",
+            "Jensen, Jonas Kjær",
+            "Markussen, Wiebke Brix",
+            "Møller, Jan Kloppenborg",
+        ],
+        "original_dataset_license": "CC0-1.0",
+        "license": "CC-BY-4.0",
+        "license_url": "https://creativecommons.org/licenses/by/4.0/",
+        "accessed_on": FREEZER_ACCESS_DATE,
+        "device_id": device_id,
+        "archives": [
+            {
+                "key": str(spec["file"]),
+                "path": meta["path"],
+                "sha256": meta["sha256"],
+                "size": meta["size"],
+            }
+        ],
+    }
+    return {
+        "profile_id": profile_id,
+        "signature": spec["signature"],
+        "display_name": f"实验室超低温冰箱 {device_id}（Revco，-80°C 级）",
+        "equipment_class": "laboratory_equipment",
+        "equipment_class_label": "实验室设备",
+        "description": (
+            f"丹麦国家生物样本库长期运行的 Revco 实验室超低温冰箱实物 {device_id} 的公开提取数据。"
+            "源数据约每 1 分钟一条；本快照每 5 分钟块取块内最后一行读数，含腔体/制冷回路温度、"
+            "市电电压、设定值、压缩机状态、门事件与冷柜自身报警。"
+        ),
+        "coarse_file": f"coarse/{profile_id}.csv.gz",
+        "coarse_sha256": digest,
+        "channels": [
+            {"name": name, "unit": unit, "description": description}
+            for name, unit, description in FREEZER_CHANNELS
+        ],
+        "sampling": {
+            "nominal_hz": 1.0 / 300.0,
+            "original_nominal_hz": 1.0,
+            "snapshot_block_seconds": 300.0,
+            "timestamp_kind": "iso_naive_datetime_source_clock",
+            "window_time_policy": "row_order",
+            "notes": (
+                f"源提取 {spec['start'].isoformat()}≤t<{spec['end'].isoformat()}，约 1 分钟一条；"
+                "按 5 分钟块取块内最后一行作为 16 通道值，timestamp 为块左端分钟；标签聚合块内"
+                "全部原始分钟。相邻块起始间隔>30 分钟则拆为独立 source_run，窗口不跨段；"
+                "其余时间按源行序，不按采样间隔补点。"
+            ),
+        },
+        "source": source,
+        "provenance_summary": (
+            f"GitHub 固定提交 {FREEZER_COMMIT[:12]} 的 {meta['path']}（结果文件 CC-BY-4.0，"
+            "源自 Huang et al. 2023 CC0 ULT 冰箱数据）；仅取此一台物理设备 "
+            f"{device_id} 的时间片 {spec['start'].date()}–{spec['end'].date()}。"
+            "粗标签由本模块明确派生：块内任一分钟 rtd>-60°C→1（可观测温升/越界，不等同于维修"
+            "故障报告）；块内所有分钟 fit_ok=True→0（干净正常态）；其余空。fit_ok 仅用于"
+            "标签判定，不作为模型通道；alarm 是冷柜自身报警计数，不是维修故障标签。"
+        ),
+        "runs": runs,
+        "feature_config": {
+            "window_size": 30,
+            "stride": 10,
+            "stats": ["mean", "std", "min", "max"],
+            "max_missing_gap": 2,
+            "scaler": "robust_median_mad",
+        },
+    }
+
+
 def write_manifest(profiles: list[dict[str, Any]]) -> None:
     manifest = {
         "schema_version": 1,
-        "generated_on": ACCESS_DATE,
+        "generated_on": CATALOG_REVISION_DATE,
+        "catalog_revision": CATALOG_REVISION_DATE,
         "description": (
             "预保存的粗数据快照与数据获取配置。运行时不联网，仅从本清单声明的 profile "
             "随机抽样并加工为模型可用的定长数值特征。"
@@ -610,7 +1007,12 @@ def write_manifest(profiles: list[dict[str, Any]]) -> None:
             "columns": [
                 "source_run", "seq", "timestamp", "<channel_1>", "...", "<channel_n>", "label"
             ],
-            "label_values": {"0": "正常（源标签）", "1": "异常（源标签）", "空白": "未标注/不可观测/不作二值判定"},
+            "label_values": {
+                "0": "粗快照正常标签（源正常，或按 profile 明示规则派生的干净正常态）",
+                "1": "粗快照异常标签（源异常，或按 profile 明示规则派生的可观测异常态）",
+                "空白": "未标注/不可观测/不作二值判定，不进正常或异常池",
+            },
+            "label_policy": "各 profile 的标签来源/派生规则见其 provenance_summary 与 docs/DATASET_SOURCES.md；label 从不是模型特征。",
             "run_boundary": "source_run 变换即运行边界；窗口不跨 source_run。",
             "seq": "每个 source_run 内从 0 开始连续递增，表示源文件行序。",
             "timestamp": "仅用于追溯展示；空串表示源数据无时间戳。窗口按行序而非时间戳。",
@@ -646,6 +1048,10 @@ def main(argv: list[str] | None = None) -> int:
         ),
         build_skab(sources["skab"]),
         build_hydraulic(sources["uci"]),
+        *[
+            build_ult_freezer(sources[spec["file"]], spec)
+            for spec in FREEZER_SLICES
+        ],
     ]
     write_manifest(profiles)
     print("manifest and coarse snapshots rebuilt:", flush=True)

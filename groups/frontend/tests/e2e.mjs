@@ -201,14 +201,16 @@ try {
     await shot("07-analytics");
   });
 
-  await step("dataset provenance cards render all three public profiles", async () => {
+  await step("dataset provenance cards render all five public profiles", async () => {
     await page.locator("[data-route-link='datasets']").click();
     await page.waitForSelector(".profile-card");
-    assert.equal(await page.locator(".profile-card").count(), 3);
+    assert.equal(await page.locator(".profile-card").count(), 5);
     const text = await page.locator(".profile-grid").innerText();
     assert.match(text, /实验室设备/);
     assert.match(text, /泛机械设备/);
+    assert.match(text, /超低温冰箱/);
     assert.match(await page.locator(".source-banner").innerText(), /运行时不联网/);
+    assert.match(await page.locator(".source-banner").innerText(), /5 份预保存配置/);
     await shot("08-datasets");
   });
 
@@ -264,6 +266,7 @@ try {
     assert.equal(await page.locator("#inject-btn").count(), 0);
     assert.equal(await page.locator("#pause-btn").count(), 0);
     assert.equal(await page.locator(".readonly-banner").count(), 1);
+    assert.equal(await page.locator("[data-model-feedback]").count(), 0);
     await shot("11-acquisition-readonly");
   });
 

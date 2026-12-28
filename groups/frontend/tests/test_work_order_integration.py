@@ -25,7 +25,9 @@ TECH_ID = "WO-MNT-001"
 class WorkOrderGatewayIntegrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls._tmp = tempfile.TemporaryDirectory(prefix="lab-monitor-work-order-test-")
+        cls._tmp = tempfile.TemporaryDirectory(
+            prefix="lab-monitor-work-order-test-", ignore_cleanup_errors=True
+        )
         cls.gateway = GatewayProcess(cls._tmp.name, services=True, timeout=45)
         cls.base_url = cls.gateway.url
         cls.admin = Client(cls.base_url)

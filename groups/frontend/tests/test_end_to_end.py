@@ -32,7 +32,9 @@ def detail_url(signature: str) -> str:
 class FrontendEndToEndTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls._tmp = tempfile.TemporaryDirectory(prefix="lab-monitor-e2e-api-")
+        cls._tmp = tempfile.TemporaryDirectory(
+            prefix="lab-monitor-e2e-api-", ignore_cleanup_errors=True
+        )
         cls.gateway = GatewayProcess(cls._tmp.name, services=True, timeout=45)
         cls.base_url = cls.gateway.url
         cls.admin = Client(cls.base_url)
@@ -54,7 +56,23 @@ class FrontendEndToEndTests(unittest.TestCase):
         self.assertEqual(system["runtime"]["model_layer_version"], "0.1.1")
         self.assertEqual(system["runtime"]["data_acquisition_version"], "0.1.0")
         self.assertEqual(system["runtime"]["sklearn_version"], "1.9.1")
+        self.assertEqual(
+            set(system["runtime"]["model_capabilities"]),
+            {"auto_promote_24h", "training_anomaly", "feedback_fine_tune"},
+        )
         self.assertEqual(system["gateway"]["version"], FRONTEND_VERSION)
+        profiles = admin.ok("GET", "/api/profiles")["profiles"]
+        self.assertEqual(len(profiles), 5)
+        self.assertEqual(
+            {profile["profile_id"] for profile in profiles},
+            {
+                "lab_batch_distillation",
+                "lab_circulation_loop_skab",
+                "general_hydraulic_test_rig",
+                "lab_ult_freezer_806016",
+                "lab_ult_freezer_806269",
+            },
+        )
 
         # 1) data acquisition -> training model ---------------------------------
         changed = admin.ok("POST", "/api/acquisition/interval", {"seconds": 0.05}, csrf=True)
@@ -84,6 +102,12 @@ class FrontendEndToEndTests(unittest.TestCase):
         self.assertEqual(training_model["status"], "training")
         self.assertIsNone(training_model["active_version"])
         self.assertEqual(training_model["available_versions"], [])
+        self.assertTrue(training_model["auto_promote_at"])
+        self.assertGreater(training_model["auto_promote_remaining_seconds"], 0)
+        self.assertFalse(training_model["dataset_has_anomalies"])
+        self.assertEqual(training_model["training_anomaly_count"], 0)
+        self.assertEqual(training_model["feedback_count"], 0)
+        self.assertIsNone(training_model["promotion_mode"])
         detail = admin.ok("GET", detail_url(SIGNATURE))
         self.assertEqual(detail["model"]["status"], "training")
         self.assertEqual(detail["artifacts"], [])
@@ -99,7 +123,11 @@ class FrontendEndToEndTests(unittest.TestCase):
         self.assertEqual(detail["model"]["status"], "active")
         self.assertEqual(detail["model"]["active_version"], 1)
         self.assertEqual(detail["model"]["available_versions"], [1])
+        self.assertEqual(detail["model"]["promotion_mode"], "manual")
+        self.assertEqual(detail["model"]["training_anomaly_count"], 0)
+        self.assertEqual(detail["model"]["feedback_count"], 0)
         self.assertEqual(len(detail["artifacts"]), 1)
+        self.assertEqual(detail["artifacts"][0]["promotion_mode"], "manual")
         self.assertAlmostEqual(detail["artifacts"][0]["threshold"], promoted["threshold"])
         self.assertAlmostEqual(detail["model"]["threshold"], promoted["threshold"])
         self.assertGreaterEqual(promoted["threshold"], -5.0)
@@ -199,6 +227,11 @@ class FrontendEndToEndTests(unittest.TestCase):
             ("/api/models/promote", {"signature": TRAINING_SIGNATURE}),
             ("/api/models/readapt", {"signature": SIGNATURE}),
             ("/api/models/fallback", {"signature": SIGNATURE, "version": 1}),
+            ("/api/models/training-errors", {"signature": "x", "sample_id": "train:x"}),
+            (
+                "/api/models/fine-tune",
+                {"signature": "x", "feedback_type": "false_positive", "sample_id": "train:x"},
+            ),
             ("/api/acquisition/start", {"profile_id": "lab_circulation_loop_skab", "signature": "不能启动"}),
             ("/api/acquisition/inject", {"stream_id": training_stream_id}),
             ("/api/acquisition/pause", {}),
@@ -216,6 +249,9 @@ class FrontendEndToEndTests(unittest.TestCase):
 
         lab_admin = Client(self.base_url)
         lab_admin.register("集成实验管理员", "E2E-LAB-01", "lab_admin", "集成测试实验室")
+        lab_permissions = lab_admin.ok("GET", "/api/auth/me")["permissions"]
+        self.assertIn("models.training_anomaly", lab_permissions)
+        self.assertIn("models.fine_tune", lab_permissions)
         training_list = lab_admin.ok("GET", "/api/models?status=training")["models"]
         self.assertIn(TRAINING_SIGNATURE, {item["signature"] for item in training_list})
         status, payload = lab_admin.call("GET", "/api/audit?limit=5")

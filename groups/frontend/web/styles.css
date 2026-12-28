@@ -6302,3 +6302,91 @@ select.field-input {
     flex-wrap: nowrap;
   }
 }
+
+/* ------------------------------------------------------ model layer feedback */
+
+.model-feedback-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.model-feedback-pair {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.model-feedback-button {
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1.25;
+  box-shadow: none;
+}
+
+.model-feedback-button.btn-secondary {
+  border-color: var(--line);
+  background: var(--surface-strong);
+  color: var(--ink-2);
+}
+
+.model-feedback-button.btn-ghost {
+  color: var(--muted);
+}
+
+.model-feedback-button.is-suggested {
+  border-color: rgba(22, 139, 115, 0.26);
+  background: var(--teal-soft);
+  color: var(--teal-deep);
+}
+
+.model-feedback-button:hover:not(:disabled) {
+  border-color: var(--ink-2);
+  transform: none;
+}
+
+.feedback-unavailable {
+  color: var(--amber);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.feed-feedback {
+  margin-top: 2px;
+}
+
+.event-actions-cell {
+  min-width: 190px;
+  vertical-align: top;
+}
+
+.event-actions-cell .model-feedback-group {
+  align-items: flex-start;
+}
+
+.event-actions-cell .cell-sub {
+  white-space: nowrap;
+}
+
+.full-table.has-model-actions {
+  min-width: 1220px;
+}
+
+.compact-table.has-model-actions {
+  min-width: 640px;
+}
+
+@media (max-width: 760px) {
+  .model-feedback-button {
+    min-height: 30px;
+  }
+
+  .event-actions-cell {
+    min-width: 170px;
+  }
+}

@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
-  "generated_on": "2026-12-25",
+  "generated_on": "2026-12-28",
+  "catalog_revision": "2026-12-28",
   "description": "预保存的粗数据快照与数据获取配置。运行时不联网，仅从本清单声明的 profile 随机抽样并加工为模型可用的定长数值特征。",
   "coarse_format": {
     "encoding": "UTF-8 (gzip-compressed CSV)",
@@ -14,10 +15,11 @@
       "label"
     ],
     "label_values": {
-      "0": "正常（源标签）",
-      "1": "异常（源标签）",
-      "空白": "未标注/不可观测/不作二值判定"
+      "0": "粗快照正常标签（源正常，或按 profile 明示规则派生的干净正常态）",
+      "1": "粗快照异常标签（源异常，或按 profile 明示规则派生的可观测异常态）",
+      "空白": "未标注/不可观测/不作二值判定，不进正常或异常池"
     },
+    "label_policy": "各 profile 的标签来源/派生规则见其 provenance_summary 与 docs/DATASET_SOURCES.md；label 从不是模型特征。",
     "run_boundary": "source_run 变换即运行边界；窗口不跨 source_run。",
     "seq": "每个 source_run 内从 0 开始连续递增，表示源文件行序。",
     "timestamp": "仅用于追溯展示；空串表示源数据无时间戳。窗口按行序而非时间戳。"
@@ -562,6 +564,488 @@
       "feature_config": {
         "window_size": 8,
         "stride": 4,
+        "stats": [
+          "mean",
+          "std",
+          "min",
+          "max"
+        ],
+        "max_missing_gap": 2,
+        "scaler": "robust_median_mad"
+      }
+    },
+    {
+      "profile_id": "lab_ult_freezer_806016",
+      "signature": "实验室超低温冰箱-Revco-806016",
+      "display_name": "实验室超低温冰箱 806016（Revco，-80°C 级）",
+      "equipment_class": "laboratory_equipment",
+      "equipment_class_label": "实验室设备",
+      "description": "丹麦国家生物样本库长期运行的 Revco 实验室超低温冰箱实物 806016 的公开提取数据。源数据约每 1 分钟一条；本快照每 5 分钟块取块内最后一行读数，含腔体/制冷回路温度、市电电压、设定值、压缩机状态、门事件与冷柜自身报警。",
+      "coarse_file": "coarse/lab_ult_freezer_806016.csv.gz",
+      "coarse_sha256": "88bddfa1296df8e74efc91674b426e41ad156a0f979b93f51a06dd88b640d11e",
+      "channels": [
+        {
+          "name": "rtd",
+          "unit": "degC",
+          "description": "冷柜腔体温度 RTD（原始列 RTD）"
+        },
+        {
+          "name": "suc1",
+          "unit": "degC",
+          "description": "一级吸气温度（原始列 1st Suc.）"
+        },
+        {
+          "name": "cond_air",
+          "unit": "degC",
+          "description": "冷凝器进风温度（原始列 Cond. Air In）"
+        },
+        {
+          "name": "evap_in",
+          "unit": "degC",
+          "description": "蒸发器入口温度（原始列 Evap. In）"
+        },
+        {
+          "name": "evap_out",
+          "unit": "degC",
+          "description": "蒸发器出口温度（原始列 Evap. Out）"
+        },
+        {
+          "name": "suc2",
+          "unit": "degC",
+          "description": "二级吸气温度（原始列 2nd Suc.）"
+        },
+        {
+          "name": "chil_water",
+          "unit": "degC",
+          "description": "冷冻水入口温度（原始列 Chil. water In）"
+        },
+        {
+          "name": "sump",
+          "unit": "degC",
+          "description": "二级集液温度（原始列 2nd Sump）"
+        },
+        {
+          "name": "he",
+          "unit": "degC",
+          "description": "换热器温度（原始列 H.E.）"
+        },
+        {
+          "name": "voltage",
+          "unit": "V",
+          "description": "市电电压（原始列 Mains Voltage）"
+        },
+        {
+          "name": "setpoint",
+          "unit": "degC",
+          "description": "腔体温度设定值（原始列 SetPoint）"
+        },
+        {
+          "name": "comp",
+          "unit": "code",
+          "description": "清洁后的压缩机状态码：0=停，1=仅一级，3=两级均开（来源清洗规则）"
+        },
+        {
+          "name": "state_raw",
+          "unit": "code",
+          "description": "原始 State 位码（未解码；含低电压等状态位）"
+        },
+        {
+          "name": "door_open",
+          "unit": "count",
+          "description": "该分钟上报的开门事件计数（由来源清洗规则从原文 Event 提取）"
+        },
+        {
+          "name": "door_s",
+          "unit": "s",
+          "description": "该分钟上报的门关闭持续时间（由来源清洗规则从原文 Event 提取）"
+        },
+        {
+          "name": "alarm",
+          "unit": "count",
+          "description": "该分钟冷柜自身报警文本触发计数；不是维修报告故障标签"
+        }
+      ],
+      "sampling": {
+        "nominal_hz": 0.0033333333333333335,
+        "original_nominal_hz": 1.0,
+        "snapshot_block_seconds": 300.0,
+        "timestamp_kind": "iso_naive_datetime_source_clock",
+        "window_time_policy": "row_order",
+        "notes": "源提取 2012-06-15T00:00:00≤t<2012-11-15T00:00:00，约 1 分钟一条；按 5 分钟块取块内最后一行作为 16 通道值，timestamp 为块左端分钟；标签聚合块内全部原始分钟。相邻块起始间隔>30 分钟则拆为独立 source_run，窗口不跨段；其余时间按源行序，不按采样间隔补点。"
+      },
+      "source": {
+        "dataset_title": "Code and results for “Forecast Error and Operating Signals for Fault Detection in Ultra-Low-Temperature Freezers” — results/day1/dev_806016.parquet",
+        "provider": "GitHub online-engineer/ult-freezer-fault-detection（Huang et al. 2023 ULT 冰箱数据的公开派生提取；结果文件 CC-BY-4.0）",
+        "url": "https://github.com/online-engineer/ult-freezer-fault-detection/blob/6dbfd3c3004a1669774fa7ddcc459a9342ed1795/results/day1/dev_806016.parquet",
+        "repo_url": "https://github.com/online-engineer/ult-freezer-fault-detection/tree/6dbfd3c3004a1669774fa7ddcc459a9342ed1795",
+        "version": "v2.3 result extracts",
+        "commit": "6dbfd3c3004a1669774fa7ddcc459a9342ed1795",
+        "authors": [
+          "Chukwu, Victor Chimaobi",
+          "Okonkwo, Boniface U.",
+          "Chilaka, Rosemary Chinomso"
+        ],
+        "citation": "Chukwu, V.C.; Okonkwo, B.U.; Chilaka, R.C. (2026). Code and results for “Forecast Error and Operating Signals for Fault Detection in Ultra-Low-Temperature Freezers”, v2.3, pinned commit 6dbfd3c3004a1669774fa7ddcc459a9342ed1795. Derived from Huang et al. (2023), Scientific Data 10, 888, doi:10.1038/s41597-023-02808-6 (Figshare doi:10.6084/m9.figshare.24033324.v1, CC0).",
+        "original_dataset_title": "Labelled dataset for Ultra-Low Temperature Freezer to aid dynamic modelling & fault detection and diagnostics",
+        "original_dataset_doi": "10.6084/m9.figshare.24033324.v1",
+        "paper_doi": "10.1038/s41597-023-02808-6",
+        "original_dataset_authors": [
+          "Huang, Tao",
+          "Nøstvik, Silas",
+          "Bacher, Peder",
+          "Jensen, Jonas Kjær",
+          "Markussen, Wiebke Brix",
+          "Møller, Jan Kloppenborg"
+        ],
+        "original_dataset_license": "CC0-1.0",
+        "license": "CC-BY-4.0",
+        "license_url": "https://creativecommons.org/licenses/by/4.0/",
+        "accessed_on": "2026-12-28",
+        "device_id": "806016",
+        "archives": [
+          {
+            "key": "dev_806016.parquet",
+            "path": "results/day1/dev_806016.parquet",
+            "sha256": "491b9393aab41e2d579fb85a39401f99a59f6cdae0152fa5ae50893d83e81ea5",
+            "size": 8936690
+          }
+        ]
+      },
+      "provenance_summary": "GitHub 固定提交 6dbfd3c3004a 的 results/day1/dev_806016.parquet（结果文件 CC-BY-4.0，源自 Huang et al. 2023 CC0 ULT 冰箱数据）；仅取此一台物理设备 806016 的时间片 2012-06-15–2012-11-15。粗标签由本模块明确派生：块内任一分钟 rtd>-60°C→1（可观测温升/越界，不等同于维修故障报告）；块内所有分钟 fit_ok=True→0（干净正常态）；其余空。fit_ok 仅用于标签判定，不作为模型通道；alarm 是冷柜自身报警计数，不是维修故障标签。",
+      "runs": [
+        {
+          "run_id": "freezer_806016_seg01",
+          "role": "mixed",
+          "source_file": "results/day1/dev_806016.parquet#segment_01",
+          "rows": 548,
+          "label_counts": {
+            "0": 0,
+            "1": 94,
+            "unknown": 454
+          }
+        },
+        {
+          "run_id": "freezer_806016_seg02",
+          "role": "mixed",
+          "source_file": "results/day1/dev_806016.parquet#segment_02",
+          "rows": 15625,
+          "label_counts": {
+            "0": 14632,
+            "1": 107,
+            "unknown": 886
+          }
+        },
+        {
+          "run_id": "freezer_806016_seg03",
+          "role": "mixed",
+          "source_file": "results/day1/dev_806016.parquet#segment_03",
+          "rows": 2,
+          "label_counts": {
+            "0": 0,
+            "1": 2,
+            "unknown": 0
+          }
+        },
+        {
+          "run_id": "freezer_806016_seg04",
+          "role": "mixed",
+          "source_file": "results/day1/dev_806016.parquet#segment_04",
+          "rows": 55,
+          "label_counts": {
+            "0": 0,
+            "1": 55,
+            "unknown": 0
+          }
+        },
+        {
+          "run_id": "freezer_806016_seg05",
+          "role": "mixed",
+          "source_file": "results/day1/dev_806016.parquet#segment_05",
+          "rows": 14,
+          "label_counts": {
+            "0": 0,
+            "1": 14,
+            "unknown": 0
+          }
+        },
+        {
+          "run_id": "freezer_806016_seg06",
+          "role": "mixed",
+          "source_file": "results/day1/dev_806016.parquet#segment_06",
+          "rows": 295,
+          "label_counts": {
+            "0": 0,
+            "1": 97,
+            "unknown": 198
+          }
+        }
+      ],
+      "feature_config": {
+        "window_size": 30,
+        "stride": 10,
+        "stats": [
+          "mean",
+          "std",
+          "min",
+          "max"
+        ],
+        "max_missing_gap": 2,
+        "scaler": "robust_median_mad"
+      }
+    },
+    {
+      "profile_id": "lab_ult_freezer_806269",
+      "signature": "实验室超低温冰箱-Revco-806269",
+      "display_name": "实验室超低温冰箱 806269（Revco，-80°C 级）",
+      "equipment_class": "laboratory_equipment",
+      "equipment_class_label": "实验室设备",
+      "description": "丹麦国家生物样本库长期运行的 Revco 实验室超低温冰箱实物 806269 的公开提取数据。源数据约每 1 分钟一条；本快照每 5 分钟块取块内最后一行读数，含腔体/制冷回路温度、市电电压、设定值、压缩机状态、门事件与冷柜自身报警。",
+      "coarse_file": "coarse/lab_ult_freezer_806269.csv.gz",
+      "coarse_sha256": "7df82b443113ced808abc484e11edcd0795e70f9b2c9d294ee5a6a1bf9fc7a05",
+      "channels": [
+        {
+          "name": "rtd",
+          "unit": "degC",
+          "description": "冷柜腔体温度 RTD（原始列 RTD）"
+        },
+        {
+          "name": "suc1",
+          "unit": "degC",
+          "description": "一级吸气温度（原始列 1st Suc.）"
+        },
+        {
+          "name": "cond_air",
+          "unit": "degC",
+          "description": "冷凝器进风温度（原始列 Cond. Air In）"
+        },
+        {
+          "name": "evap_in",
+          "unit": "degC",
+          "description": "蒸发器入口温度（原始列 Evap. In）"
+        },
+        {
+          "name": "evap_out",
+          "unit": "degC",
+          "description": "蒸发器出口温度（原始列 Evap. Out）"
+        },
+        {
+          "name": "suc2",
+          "unit": "degC",
+          "description": "二级吸气温度（原始列 2nd Suc.）"
+        },
+        {
+          "name": "chil_water",
+          "unit": "degC",
+          "description": "冷冻水入口温度（原始列 Chil. water In）"
+        },
+        {
+          "name": "sump",
+          "unit": "degC",
+          "description": "二级集液温度（原始列 2nd Sump）"
+        },
+        {
+          "name": "he",
+          "unit": "degC",
+          "description": "换热器温度（原始列 H.E.）"
+        },
+        {
+          "name": "voltage",
+          "unit": "V",
+          "description": "市电电压（原始列 Mains Voltage）"
+        },
+        {
+          "name": "setpoint",
+          "unit": "degC",
+          "description": "腔体温度设定值（原始列 SetPoint）"
+        },
+        {
+          "name": "comp",
+          "unit": "code",
+          "description": "清洁后的压缩机状态码：0=停，1=仅一级，3=两级均开（来源清洗规则）"
+        },
+        {
+          "name": "state_raw",
+          "unit": "code",
+          "description": "原始 State 位码（未解码；含低电压等状态位）"
+        },
+        {
+          "name": "door_open",
+          "unit": "count",
+          "description": "该分钟上报的开门事件计数（由来源清洗规则从原文 Event 提取）"
+        },
+        {
+          "name": "door_s",
+          "unit": "s",
+          "description": "该分钟上报的门关闭持续时间（由来源清洗规则从原文 Event 提取）"
+        },
+        {
+          "name": "alarm",
+          "unit": "count",
+          "description": "该分钟冷柜自身报警文本触发计数；不是维修报告故障标签"
+        }
+      ],
+      "sampling": {
+        "nominal_hz": 0.0033333333333333335,
+        "original_nominal_hz": 1.0,
+        "snapshot_block_seconds": 300.0,
+        "timestamp_kind": "iso_naive_datetime_source_clock",
+        "window_time_policy": "row_order",
+        "notes": "源提取 2015-02-01T00:00:00≤t<2015-07-31T00:00:00，约 1 分钟一条；按 5 分钟块取块内最后一行作为 16 通道值，timestamp 为块左端分钟；标签聚合块内全部原始分钟。相邻块起始间隔>30 分钟则拆为独立 source_run，窗口不跨段；其余时间按源行序，不按采样间隔补点。"
+      },
+      "source": {
+        "dataset_title": "Code and results for “Forecast Error and Operating Signals for Fault Detection in Ultra-Low-Temperature Freezers” — results/day1/dev_806269.parquet",
+        "provider": "GitHub online-engineer/ult-freezer-fault-detection（Huang et al. 2023 ULT 冰箱数据的公开派生提取；结果文件 CC-BY-4.0）",
+        "url": "https://github.com/online-engineer/ult-freezer-fault-detection/blob/6dbfd3c3004a1669774fa7ddcc459a9342ed1795/results/day1/dev_806269.parquet",
+        "repo_url": "https://github.com/online-engineer/ult-freezer-fault-detection/tree/6dbfd3c3004a1669774fa7ddcc459a9342ed1795",
+        "version": "v2.3 result extracts",
+        "commit": "6dbfd3c3004a1669774fa7ddcc459a9342ed1795",
+        "authors": [
+          "Chukwu, Victor Chimaobi",
+          "Okonkwo, Boniface U.",
+          "Chilaka, Rosemary Chinomso"
+        ],
+        "citation": "Chukwu, V.C.; Okonkwo, B.U.; Chilaka, R.C. (2026). Code and results for “Forecast Error and Operating Signals for Fault Detection in Ultra-Low-Temperature Freezers”, v2.3, pinned commit 6dbfd3c3004a1669774fa7ddcc459a9342ed1795. Derived from Huang et al. (2023), Scientific Data 10, 888, doi:10.1038/s41597-023-02808-6 (Figshare doi:10.6084/m9.figshare.24033324.v1, CC0).",
+        "original_dataset_title": "Labelled dataset for Ultra-Low Temperature Freezer to aid dynamic modelling & fault detection and diagnostics",
+        "original_dataset_doi": "10.6084/m9.figshare.24033324.v1",
+        "paper_doi": "10.1038/s41597-023-02808-6",
+        "original_dataset_authors": [
+          "Huang, Tao",
+          "Nøstvik, Silas",
+          "Bacher, Peder",
+          "Jensen, Jonas Kjær",
+          "Markussen, Wiebke Brix",
+          "Møller, Jan Kloppenborg"
+        ],
+        "original_dataset_license": "CC0-1.0",
+        "license": "CC-BY-4.0",
+        "license_url": "https://creativecommons.org/licenses/by/4.0/",
+        "accessed_on": "2026-12-28",
+        "device_id": "806269",
+        "archives": [
+          {
+            "key": "dev_806269.parquet",
+            "path": "results/day1/dev_806269.parquet",
+            "sha256": "e4e154c2266b8766b15021c7102010c346f456db06d8e426d5b5409cca761d29",
+            "size": 9000817
+          }
+        ]
+      },
+      "provenance_summary": "GitHub 固定提交 6dbfd3c3004a 的 results/day1/dev_806269.parquet（结果文件 CC-BY-4.0，源自 Huang et al. 2023 CC0 ULT 冰箱数据）；仅取此一台物理设备 806269 的时间片 2015-02-01–2015-07-31。粗标签由本模块明确派生：块内任一分钟 rtd>-60°C→1（可观测温升/越界，不等同于维修故障报告）；块内所有分钟 fit_ok=True→0（干净正常态）；其余空。fit_ok 仅用于标签判定，不作为模型通道；alarm 是冷柜自身报警计数，不是维修故障标签。",
+      "runs": [
+        {
+          "run_id": "freezer_806269_seg01",
+          "role": "mixed",
+          "source_file": "results/day1/dev_806269.parquet#segment_01",
+          "rows": 21697,
+          "label_counts": {
+            "0": 20895,
+            "1": 0,
+            "unknown": 802
+          }
+        },
+        {
+          "run_id": "freezer_806269_seg02",
+          "role": "mixed",
+          "source_file": "results/day1/dev_806269.parquet#segment_02",
+          "rows": 1728,
+          "label_counts": {
+            "0": 1095,
+            "1": 6,
+            "unknown": 627
+          }
+        },
+        {
+          "run_id": "freezer_806269_seg03",
+          "role": "mixed",
+          "source_file": "results/day1/dev_806269.parquet#segment_03",
+          "rows": 4,
+          "label_counts": {
+            "0": 0,
+            "1": 4,
+            "unknown": 0
+          }
+        },
+        {
+          "run_id": "freezer_806269_seg04",
+          "role": "mixed",
+          "source_file": "results/day1/dev_806269.parquet#segment_04",
+          "rows": 1,
+          "label_counts": {
+            "0": 0,
+            "1": 1,
+            "unknown": 0
+          }
+        },
+        {
+          "run_id": "freezer_806269_seg05",
+          "role": "mixed",
+          "source_file": "results/day1/dev_806269.parquet#segment_05",
+          "rows": 150,
+          "label_counts": {
+            "0": 0,
+            "1": 150,
+            "unknown": 0
+          }
+        },
+        {
+          "run_id": "freezer_806269_seg06",
+          "role": "mixed",
+          "source_file": "results/day1/dev_806269.parquet#segment_06",
+          "rows": 1109,
+          "label_counts": {
+            "0": 210,
+            "1": 93,
+            "unknown": 806
+          }
+        },
+        {
+          "run_id": "freezer_806269_seg07",
+          "role": "mixed",
+          "source_file": "results/day1/dev_806269.parquet#segment_07",
+          "rows": 264,
+          "label_counts": {
+            "0": 0,
+            "1": 264,
+            "unknown": 0
+          }
+        },
+        {
+          "run_id": "freezer_806269_seg08",
+          "role": "mixed",
+          "source_file": "results/day1/dev_806269.parquet#segment_08",
+          "rows": 13,
+          "label_counts": {
+            "0": 0,
+            "1": 13,
+            "unknown": 0
+          }
+        },
+        {
+          "run_id": "freezer_806269_seg09",
+          "role": "mixed",
+          "source_file": "results/day1/dev_806269.parquet#segment_09",
+          "rows": 1729,
+          "label_counts": {
+            "0": 846,
+            "1": 279,
+            "unknown": 604
+          }
+        },
+        {
+          "run_id": "freezer_806269_seg10",
+          "role": "mixed",
+          "source_file": "results/day1/dev_806269.parquet#segment_10",
+          "rows": 3914,
+          "label_counts": {
+            "0": 3553,
+            "1": 73,
+            "unknown": 288
+          }
+        }
+      ],
+      "feature_config": {
+        "window_size": 30,
+        "stride": 10,
         "stats": [
           "mean",
           "std",

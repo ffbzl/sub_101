@@ -4,6 +4,7 @@
   "title": "实验室设备异常检测模型底层（孤立森林）",
   "owner_group": "模型层小组",
   "version": "0.1.1",
+  "feature_revision": "2026-12-28",
   "status": "ready_for_integration",
   "root": "groups/model_layer",
   "write_boundary": [
@@ -22,7 +23,8 @@
     "public_entrypoints": {
       "manager": "model_layer:ModelManager",
       "config": "model_layer:ModelConfig",
-      "status": "model_layer:ModelStatus"
+      "status": "model_layer:ModelStatus",
+      "feedback_type": "model_layer:FeedbackType"
     },
     "public_methods": [
       "process",
@@ -31,6 +33,8 @@
       "promote",
       "readapt",
       "fallback",
+      "declare_training_error",
+      "fine_tune",
       "close",
       "list_training_models",
       "list_models",
@@ -40,20 +44,26 @@
     "public_types": [
       "ActivationResult",
       "ArtifactInfo",
+      "FeedbackType",
+      "FineTuneResult",
       "ModelConfig",
       "ModelInfo",
       "ModelManager",
       "ModelStatus",
       "PredictionBatch",
       "PredictionRecord",
-      "TrainingAccepted"
+      "TrainingAccepted",
+      "TrainingAnomalyResult"
     ],
     "public_exceptions": [
       "ArtifactLoadError",
+      "FeedbackRequestError",
+      "FeedbackStoreError",
       "IncompatibleDependencyError",
       "InsufficientTrainingDataError",
       "InvalidConfigError",
       "InvalidContaminationError",
+      "InvalidFeedbackTypeError",
       "InvalidFeatureError",
       "InvalidSignatureError",
       "InvalidVersionError",
@@ -67,9 +77,12 @@
       "ModelNotTrainingError",
       "NoArtifactsError",
       "RegistryError",
-      "StorageError"
+      "StorageError",
+      "UnknownSampleError"
     ],
     "public_constants": [
+      "AUTO_PROMOTE_AFTER_SECONDS",
+      "DEFAULT_FEEDBACK_CAPACITY",
       "REQUIRED_SKLEARN_VERSION"
     ]
   },
@@ -93,10 +106,10 @@
     "shared_architecture_guide": "ASSET_MANAGEMENT_FOR_LLM.md"
   },
   "verification": {
-    "last_audited_on": "2026-12-25",
+    "last_audited_on": "2026-12-28",
     "test_working_directory": "groups/model_layer",
     "test_command": "C:\\Users\\ffbzl\\miniconda3\\python.exe -X utf8 -m unittest discover -s tests -v",
-    "tests_passed": 34,
+    "tests_passed": 47,
     "wheel_build_and_isolated_import": "passed",
     "audit_result": "passed_with_declared_limits"
   }

@@ -1,7 +1,7 @@
 # 数据获取模块对接说明
 
 > 读者：用户操作前端/上层后端、模型管理/训练系统、其他集成方。  
-> 版本：`0.1.0`；核对日期：2026-12-25。  
+> 公开 API 版本：`0.1.0`（为兼容前端 0.2.0 / 工单 0.1.0 的精确版本断言保持不变）；数据集目录修订：`2026-12-28`；初次核对：2026-12-25。
 > 本模块只提供**数据获取**接口；模型训练/转正权限、用户鉴权、告警等不属于本模块。
 
 ## 1. 可对接的公开表面
@@ -68,7 +68,7 @@ X = np.asarray([sample.features], dtype=np.float64)  # shape (1, d), 全部有�
 model_layer.ModelManager.process(signature, X)
 ```
 
-- `d` 由 profile 固定（72 / 32 / 136），同一签名始终同维；不会传 ragged、NaN、inf、bool、字符串或标签。
+- `d` 由 profile 固定（精馏 72 / SKAB 32 / 液压 136 / 两台超低温冰箱各 64），同一签名始终同维；不会传 ragged、NaN、inf、bool、字符串或标签。
 - 模型层返回的 `TrainingAccepted` / `PredictionBatch`（`to_dict()` 结果）原样写入 `SampleEvent.outcome`；不会在数据获取层改写 `is_anomaly`、重算阈值或输出健康度/告警。训练期 `outcome_kind="training"`，激活后 `outcome_kind="prediction"`。
 - 窗口、归一化与标签池的精确口径见 [README 第 3 节](../README.md#3-数据流与粗--精加工)。模型层不接收时间戳、run id、label 或原始日志。
 
@@ -147,6 +147,10 @@ prepared.anomaly_samples                 # 可能为空元组（液压参考 pro
 ```
 
 `DatasetProfile` 字段：`profile_id/signature/display_name/equipment_class/equipment_class_label/description/channels/sampling/source/runs/feature_config/provenance_summary`。`PreparedProfile.schema` 含 `center` / `scale`（只在基线窗口拟合）、`baseline_windows`、`anomaly_windows`、特征名等。`DatasetCatalog` 的 prepared 缓存是只读的；重复准备同 profile 应得到确定性相同结果。
+
+> 2026-12-28 目录修订：`list_profiles()` 现在返回 5 项（4 个实验室设备 + 1 个泛机械设备），末尾新增 `lab_ult_freezer_806016` 与 `lab_ult_freezer_806269`（两台独立物理冰箱，签名 `实验室超低温冰箱-Revco-806016/806269`，16 通道→64 维，W30/S10）。新启动/重启的上层进程无需改代码即可遍历/选择；`profile.to_dict()` 的 `source.device_id` 可识别物理设备。前端网关 0.2.0 的 `_profiles_cache` 是进程内首次成功读取后常驻；已运行进程会保留变更前的旧 3 项，需重启前端进程（仅刷新页面不够）才读到 5 项；独立数据获取服务也要重启才重新加载清单。两台冰箱的异常池是**派生温升/越界**标签（非维修故障报告），其事件仍标 `provenance=source_anomaly`、`source_label=1`；语义与限制见 [DATASET_SOURCES.md](DATASET_SOURCES.md) 第 6 节。`data_acquisition.__version__` 保持 `0.1.0`，目录修订见 `manifest.json.catalog_revision`。
+
+**前端只读提示**：前端 0.2.0 的 `/api/profiles` 返回全部 5 项并由卡片/下拉动态渲染；其 `datasets.js` 静态横幅与文档仍写“三份预保存配置”，属前端资产，需前端组更新（本组未改）。
 
 ### 4.3 `ModelLayerPort`
 
