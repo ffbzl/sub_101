@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+*.log
+.pytest_cache/
+tests/node_modules/
+launcher/python_path.txt
+docs/screenshots/e2e-failure.png

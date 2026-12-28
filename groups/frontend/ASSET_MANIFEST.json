@@ -1,0 +1,250 @@
+{
+  "schema_version": 1,
+  "asset_id": "frontend",
+  "title": "实验室设备异常监测平台用户前端（本地 Web 网关、身份入口、模型控制与数据可视化）",
+  "owner_group": "前端小组",
+  "version": "0.1.0",
+  "status": "ready_for_integration",
+  "root": "groups/frontend",
+  "write_boundary": [
+    "groups/frontend/**",
+    "LabMonitor.exe (user-mandated root launcher artifact)"
+  ],
+  "shared_inputs_readonly": [
+    "前端模块设计要求.txt",
+    "模型模块设计要求.txt",
+    "数据获取模块设计要求.txt",
+    "选题.docx",
+    "ASSET_MANAGEMENT_FOR_LLM.md"
+  ],
+  "read_only_dependencies": [
+    {
+      "asset": "model_layer",
+      "root": "groups/model_layer",
+      "verified_version": "0.1.1",
+      "interface": "仅 model_layer 顶层公开导出：ModelManager 的 process/promote/readapt/fallback/list_models/get_model/list_artifacts/close、ModelConfig、公开结果对象/异常；不导入私有成员，不直接读写 registry.json/artifacts/training",
+      "integration_doc": "groups/model_layer/docs/LLM_INTEGRATION.md"
+    },
+    {
+      "asset": "data_acquisition",
+      "root": "groups/data_acquisition",
+      "verified_version": "0.1.0",
+      "interface": "仅 data_acquisition 顶层公开的 DatasetCatalog、AcquisitionEngine、SampleEvent 与 error 类型；通过嵌入式公开 ticker 和公开 model_port 协议调用模型 process，不使用独立调试服务作为控制面，不暴露 /dev/promote",
+      "integration_doc": "groups/data_acquisition/docs/INTEGRATION.md"
+    }
+  ],
+  "launcher": {
+    "path": "LabMonitor.exe",
+    "kind": "lightweight .NET Framework C# web launcher",
+    "source": "groups/frontend/launcher/LabMonitorLauncher.cs",
+    "build_script": "groups/frontend/scripts/build_exe.ps1",
+    "bytes": 11264,
+    "sha256": "7d7354e48cf29ffe5c4dc4f677b97549d871f25d10cc3bfac48e60dedb356613",
+    "behavior": "健康实例复用；否则探测兼容 Python、隐藏启动 python -m frontend、等待 /api/health 并打开默认浏览器"
+  },
+  "python": {
+    "requires_python": ">=3.11",
+    "verified_python": "3.12.2",
+    "verified_environment": "C:\\Users\\ffbzl\\miniconda3\\python.exe",
+    "gateway_runtime_dependencies": "标准库",
+    "integration_requirements": {
+      "model_layer": "0.1.1 (scikit-learn==1.9.1, numpy>=1.24.1, joblib>=1.4.0)",
+      "data_acquisition": "0.1.0 (numpy>=1.24.1)"
+    },
+    "module_cli": "python -X utf8 -m frontend --port 8770 --open",
+    "import_root": "groups/frontend/src",
+    "public_module_exports": [
+      "frontend.APP_ID",
+      "frontend.__version__"
+    ]
+  },
+  "web": {
+    "source_root": "groups/frontend/web",
+    "entry": "groups/frontend/web/index.html",
+    "runtime_dependencies": [],
+    "build_step_required": false,
+    "transport": "静态 ES Modules + 内联 SVG 图表；无外部 CDN/字体/网络请求",
+    "hash_routes": [
+      "#/overview",
+      "#/models",
+      "#/acquisition",
+      "#/analytics",
+      "#/datasets"
+    ]
+  },
+  "public_entrypoints": {
+    "gui": "http://127.0.0.1:8770 (默认本机回环)",
+    "http_api": "groups/frontend/docs/API.md",
+    "cli_module": "python -X utf8 -m frontend --port 8770",
+    "launcher": "LabMonitor.exe"
+  },
+  "runtime": {
+    "default_data_dir": "%LOCALAPPDATA%/LabMonitorData/frontend",
+    "override_env": "LAB_MONITOR_HOME",
+    "outside_repo": true,
+    "files": [
+      "users.json",
+      "audit.jsonl",
+      "gateway.json",
+      "gateway_boot.log",
+      "logs/frontend.log",
+      "logs/model_host.log",
+      "logs/acquisition_host.log",
+      "model_store/"
+    ],
+    "user_store_fields": [
+      "id",
+      "name",
+      "employee_id",
+      "role",
+      "department",
+      "created_at"
+    ],
+    "password_storage": false,
+    "sessions": "内存会话，12 小时有效；Cookie HttpOnly + SameSite=Strict + CSRF",
+    "event_history": "数据获取宿主内存最多 200 条，宿主重启清空",
+    "model_state": "由 model_layer 公开 storage_dir 持久化（registry.json/artifacts/training 只归模型层读写）"
+  },
+  "roles": [
+    "system_admin",
+    "lab_admin",
+    "maintenance"
+  ],
+  "permissions": {
+    "system_admin": [
+      "models.read",
+      "models.training.read",
+      "models.promote",
+      "models.readapt",
+      "models.fallback",
+      "acquisition.read",
+      "acquisition.control",
+      "system.read",
+      "system.manage",
+      "audit.read",
+      "system.shutdown"
+    ],
+    "lab_admin": [
+      "models.read",
+      "models.training.read",
+      "models.promote",
+      "models.readapt",
+      "models.fallback",
+      "acquisition.read",
+      "acquisition.control",
+      "system.read",
+      "system.manage"
+    ],
+    "maintenance": [
+      "models.read",
+      "acquisition.read",
+      "system.read"
+    ]
+  },
+  "http_routes": [
+    "GET /api/health",
+    "GET /api/auth/options",
+    "GET /api/auth/session",
+    "POST /api/auth/register",
+    "POST /api/auth/login",
+    "GET /api/auth/me",
+    "POST /api/auth/logout",
+    "GET /api/models",
+    "GET /api/models/detail",
+    "POST /api/models/promote",
+    "POST /api/models/readapt",
+    "POST /api/models/fallback",
+    "GET /api/profiles",
+    "GET /api/acquisition/status",
+    "GET /api/acquisition/history",
+    "POST /api/acquisition/start",
+    "POST /api/acquisition/stop",
+    "POST /api/acquisition/inject",
+    "POST /api/acquisition/interval",
+    "POST /api/acquisition/pause",
+    "POST /api/acquisition/resume",
+    "GET /api/system/processes",
+    "POST /api/system/start",
+    "POST /api/system/stop",
+    "POST /api/system/shutdown",
+    "GET /api/audit"
+  ],
+  "pages": [
+    "监测总览",
+    "模型管理",
+    "数据接入",
+    "监测分析",
+    "数据集与来源",
+    "后台服务（模态）",
+    "身份入口（登录/注册）"
+  ],
+  "processes": {
+    "gateway": "frontend/__main__.py",
+    "model_host": "frontend/adapters/model_host.py",
+    "acquisition_host": "frontend/adapters/acquisition_host.py",
+    "single_model_writer": true,
+    "internal_transport": "loopback JSON RPC + per-launch random token, not exposed to browser",
+    "orphan_protection": "宿主父进程 stdin 管道 EOF 监视线程（原始 fd os.read）"
+  },
+  "out_of_scope": [
+    "设备台账",
+    "健康度评分",
+    "告警分级与推送",
+    "工单与维修",
+    "维保计划/备件",
+    "报表审批",
+    "密码认证与生产多租户鉴权"
+  ],
+  "docs": {
+    "readme": "groups/frontend/README.md",
+    "ownership": "groups/frontend/OWNERS.md",
+    "architecture": "groups/frontend/docs/ARCHITECTURE.md",
+    "api": "groups/frontend/docs/API.md",
+    "user_guide": "groups/frontend/docs/USER_GUIDE.md",
+    "self_audit": "groups/frontend/docs/SELF_AUDIT.md",
+    "changelog": "groups/frontend/CHANGELOG.md",
+    "screenshots": "groups/frontend/docs/screenshots/"
+  },
+  "verification": {
+    "last_audited_on": "2026-12-28",
+    "test_working_directory": "groups/frontend",
+    "python_test_command": "C:\\Users\\ffbzl\\miniconda3\\python.exe -X utf8 -m unittest discover -s tests -v",
+    "python_tests_total": 7,
+    "python_tests_passed": 7,
+    "python_tests_failed": 0,
+    "python_test_modules": [
+      "tests/test_auth_gateway.py (6 tests)",
+      "tests/test_end_to_end.py (1 test)"
+    ],
+    "node_unit_command": "node --test tests/utils.test.mjs",
+    "node_unit_tests_passed": 5,
+    "browser_e2e_command": "npm --prefix tests run test:e2e",
+    "browser_e2e_checks_passed": 15,
+    "browser": "Chrome 158.0.8127.38 (headless), playwright-core 1.66.1; 1440×1000 desktop + 390×844 mobile overflow check",
+    "real_model_layer_integration": "passed (model_layer 0.1.1, scikit-learn 1.9.1, data_acquisition 0.1.0)",
+    "launcher_verified": "实际以 LabMonitor.exe 启动并在 4.6s 内健康；二次启动约 1.0s 复用同一网关；清除运行目录后完整 E2E 通过",
+    "screenshots": [
+      "docs/screenshots/01-auth.png",
+      "docs/screenshots/02-register.png",
+      "docs/screenshots/03-acquisition-training.png",
+      "docs/screenshots/04-acquisition.png",
+      "docs/screenshots/05-models.png",
+      "docs/screenshots/06-overview.png",
+      "docs/screenshots/07-analytics.png",
+      "docs/screenshots/08-datasets.png",
+      "docs/screenshots/09-logout-dialog.png",
+      "docs/screenshots/10-services.png",
+      "docs/screenshots/11-acquisition-readonly.png",
+      "docs/screenshots/12-stopped.png"
+    ],
+    "audit_result": "passed_with_declared_limits"
+  },
+  "known_limits": [
+    "本机身份无密码，仅适用于开发/演示，不是生产鉴权",
+    "启动器依赖本机 Python 3.11+ 与 scikit-learn 1.9.1，不是自带运行时的独立安装包",
+    "三份预保存数据配置；数据获取事件历史仅在宿主内存（最多 200 条），宿主重启清空",
+    "未实现健康度、告警分级、工单/维修/维保，未提供定时再适应调度",
+    "网关/宿主只绑定回环地址，无速率限制与 TLS；不得暴露到外网",
+    "浏览器 E2E 需要全新运行目录；playwright-core 仅开发验收使用"
+  ]
+}

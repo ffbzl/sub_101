@@ -1,0 +1,15 @@
+{
+  "name": "lab-monitor-frontend-e2e",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Development-only browser acceptance for the frontend module",
+  "type": "module",
+  "scripts": {
+    "test": "node --test utils.test.mjs",
+    "test:unit": "node --test utils.test.mjs",
+    "test:e2e": "node e2e.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}
