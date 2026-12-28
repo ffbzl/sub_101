@@ -1,0 +1,252 @@
+{
+  "schema_version": 1,
+  "asset_id": "data_acquisition",
+  "title": "实验室设备异常监测数据获取模块（预保存数据集抽样、窗口特征加工与后台调试输入）",
+  "owner_group": "数据获取小组",
+  "version": "0.1.0",
+  "status": "ready_for_integration",
+  "root": "groups/data_acquisition",
+  "write_boundary": [
+    "groups/data_acquisition/**"
+  ],
+  "shared_inputs_readonly": [
+    "数据获取模块设计要求.txt",
+    "模型模块设计要求.txt",
+    "选题.docx",
+    "ASSET_MANAGEMENT_FOR_LLM.md"
+  ],
+  "read_only_dependencies": [
+    {
+      "asset": "model_layer",
+      "root": "groups/model_layer",
+      "verified_version": "0.1.1",
+      "interface": "仅顶层公开 API：ModelManager.process / ModelManager.promote（仅 dev-promote）/ close；不导入私有成员、不读写内部 registry/artifacts/training",
+      "integration_doc": "groups/model_layer/docs/LLM_INTEGRATION.md"
+    }
+  ],
+  "python": {
+    "package": "data_acquisition",
+    "source_layout": "src",
+    "import_roots": [
+      "groups/data_acquisition/src"
+    ],
+    "requires_python": ">=3.11",
+    "verified_python": "3.12.2",
+    "runtime_dependencies": {
+      "numpy": ">=1.24.1"
+    },
+    "optional_integration": {
+      "model_layer": "0.1.1 (scikit-learn==1.9.1)",
+      "note": "模型层 0.1.1 是进程内公开 API；data_acquisition 不安装/升级 sklearn，不改模型组资产。"
+    },
+    "public_entrypoints": {
+      "engine": "data_acquisition:AcquisitionEngine",
+      "datasets": "data_acquisition:DatasetCatalog",
+      "model_port": "data_acquisition:ModelLayerPort",
+      "control_client": "data_acquisition:ControlClient",
+      "background_launch": "data_acquisition:launch_background",
+      "background_stop": "data_acquisition:stop_background",
+      "debug_cli": "python -m data_acquisition.debug_tool",
+      "service_cli": "python -m data_acquisition.service",
+      "embedded_control_server": "data_acquisition.service:create_control_server"
+    },
+    "public_methods": {
+      "AcquisitionEngine": [
+        "set_interval",
+        "start_device",
+        "stop_device",
+        "tick",
+        "inject_anomaly",
+        "pause",
+        "resume",
+        "status",
+        "history"
+      ],
+      "DatasetCatalog": [
+        "list_profiles",
+        "get",
+        "prepare",
+        "profile_summaries"
+      ],
+      "PreparedProfile": [
+        "choose_normal",
+        "choose_anomaly",
+        "summary"
+      ],
+      "ModelLayerPort": [
+        "open",
+        "process",
+        "promote_for_debug",
+        "close",
+        "describe"
+      ],
+      "ControlClient": [
+        "health",
+        "status",
+        "history",
+        "set_interval",
+        "start_device",
+        "stop_device",
+        "inject_anomaly",
+        "pause",
+        "resume",
+        "promote_for_debug",
+        "shutdown"
+      ]
+    },
+    "public_functions": [
+      "prepare_profile",
+      "compute_window_features",
+      "fit_robust_scaler",
+      "apply_robust_scaler",
+      "impute_limited_gaps",
+      "validate_interval",
+      "default_dataset_dir",
+      "default_state_dir",
+      "read_service_state",
+      "client_from_state",
+      "launch_background",
+      "stop_background",
+      "create_control_server"
+    ],
+    "public_types": [
+      "ChannelSpec",
+      "DatasetProfile",
+      "FeatureConfig",
+      "FeatureSchema",
+      "PreciseSample",
+      "PreparedProfile",
+      "RunSpec",
+      "SampleEvent"
+    ],
+    "public_exceptions": [
+      "DataAcquisitionError",
+      "DatasetCatalogError",
+      "DatasetFormatError",
+      "DatasetIntegrityError",
+      "UnknownProfileError",
+      "InvalidIntervalError",
+      "InvalidDeviceSignatureError",
+      "InvalidRequestError",
+      "UnknownStreamError",
+      "DuplicateStreamError",
+      "NoActiveStreamError",
+      "SamplingPoolEmptyError",
+      "ModelLayerUnavailableError",
+      "ServiceUnavailableError",
+      "ServiceAlreadyRunningError",
+      "ServiceStateError",
+      "RemoteCommandError"
+    ],
+    "public_constants": [
+      "DEFAULT_INTERVAL_SECONDS",
+      "MIN_INTERVAL_SECONDS",
+      "MAX_INTERVAL_SECONDS",
+      "DEFAULT_SYNTHETIC_SIGMA"
+    ]
+  },
+  "datasets": {
+    "manifest": "groups/data_acquisition/src/data_acquisition/datasets/manifest.json",
+    "source_documentation": "groups/data_acquisition/docs/DATASET_SOURCES.md",
+    "third_party_notices": "groups/data_acquisition/src/data_acquisition/datasets/THIRD_PARTY_NOTICES.md",
+    "builder": "groups/data_acquisition/scripts/fetch_and_build.py",
+    "runtime_network_access": false,
+    "profiles": [
+      {
+        "profile_id": "lab_batch_distillation",
+        "equipment_class": "laboratory_equipment",
+        "signature": "实验室设备-间歇精馏装置-M202210",
+        "feature_dim": 72,
+        "baseline_windows": 453,
+        "source_anomaly_windows": 30,
+        "anomaly_injection_source": "source_anomaly",
+        "source": "Zenodo v1.1.4, CC-BY-4.0"
+      },
+      {
+        "profile_id": "lab_circulation_loop_skab",
+        "equipment_class": "laboratory_equipment",
+        "signature": "实验室循环泵试验台-SKAB",
+        "feature_dim": 32,
+        "baseline_windows": 334,
+        "source_anomaly_windows": 11,
+        "anomaly_injection_source": "source_anomaly",
+        "source": "waico/SKAB pinned commit, v0.9, GPL-3.0"
+      },
+      {
+        "profile_id": "general_hydraulic_test_rig",
+        "equipment_class": "general_machinery",
+        "signature": "通用液压试验台-UCI",
+        "feature_dim": 136,
+        "baseline_windows": 550,
+        "source_anomaly_windows": 0,
+        "anomaly_injection_source": "synthetic_feature_shift",
+        "source": "UCI id=447, CC-BY-4.0; unlabeled reference cycles"
+      }
+    ]
+  },
+  "debug_control_plane": {
+    "transport": "loopback HTTP JSON",
+    "default_host": "127.0.0.1",
+    "default_port": 8765,
+    "production_auth": false,
+    "warning": "开发调试用，无生产鉴权；不得暴露外网。dev/promote 仅开发验收并绕过权限。",
+    "routes": [
+      "GET /health",
+      "GET /status",
+      "GET /history",
+      "GET /profiles",
+      "POST /interval",
+      "POST /devices",
+      "POST /devices/stop",
+      "POST /inject-anomaly",
+      "POST /pause",
+      "POST /resume",
+      "POST /dev/promote",
+      "POST /shutdown"
+    ],
+    "documentation": "groups/data_acquisition/docs/DEBUG_TOOL.md",
+    "integration": "groups/data_acquisition/docs/INTEGRATION.md"
+  },
+  "runtime_layout": {
+    "default_state_dir": "%LOCALAPPDATA%/LabMonitorData/data_acquisition (Windows); XDG state dir on other platforms",
+    "outside_repo": true,
+    "files": [
+      "service.json",
+      "service.lock",
+      "acquisition.log",
+      "service_stdout.log",
+      "model_store/"
+    ],
+    "single_writer_lock": true
+  },
+  "docs": {
+    "design_and_usage": "groups/data_acquisition/README.md",
+    "dataset_sources": "groups/data_acquisition/docs/DATASET_SOURCES.md",
+    "llm_integration": "groups/data_acquisition/docs/INTEGRATION.md",
+    "debug_tool": "groups/data_acquisition/docs/DEBUG_TOOL.md",
+    "self_audit": "groups/data_acquisition/docs/SELF_AUDIT.md",
+    "ownership": "groups/data_acquisition/OWNERS.md",
+    "changelog": "groups/data_acquisition/CHANGELOG.md",
+    "shared_architecture_guide": "ASSET_MANAGEMENT_FOR_LLM.md"
+  },
+  "verification": {
+    "last_audited_on": "2026-12-25",
+    "test_working_directory": "groups/data_acquisition",
+    "test_command": "C:\\Users\\ffbzl\\miniconda3\\python.exe -X utf8 -m unittest discover -s tests -v",
+    "tests_passed": 45,
+    "tests_failed": 0,
+    "tests_seconds_approx": 17,
+    "test_modules": [
+      "tests/test_datasets.py",
+      "tests/test_features.py",
+      "tests/test_engine.py",
+      "tests/test_model_integration.py",
+      "tests/test_service.py"
+    ],
+    "real_model_layer_integration": "passed (model_layer 0.1.1, scikit-learn 1.9.1)",
+    "detached_background_process_and_cli": "passed",
+    "wheel_build_and_isolated_import_with_datasets": "passed (lab_equipment_data_acquisition-0.1.0-py3-none-any.whl, 1,150,760 bytes)",
+    "fresh_cache_download_and_rebuild": "passed (all three coarse SHA-256 values reproduced)",
+    "audit_result": "passed_with_declared_limits"
+  }
+}

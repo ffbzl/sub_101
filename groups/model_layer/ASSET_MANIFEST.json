@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "asset_id": "model_layer",
+  "title": "实验室设备异常检测模型底层（孤立森林）",
+  "owner_group": "模型层小组",
+  "version": "0.1.1",
+  "status": "ready_for_integration",
+  "root": "groups/model_layer",
+  "write_boundary": [
+    "groups/model_layer/**"
+  ],
+  "shared_inputs_readonly": [
+    "选题.docx",
+    "模型模块设计要求.txt"
+  ],
+  "python": {
+    "package": "model_layer",
+    "source_layout": "src",
+    "import_roots": [
+      "groups/model_layer/src"
+    ],
+    "public_entrypoints": {
+      "manager": "model_layer:ModelManager",
+      "config": "model_layer:ModelConfig",
+      "status": "model_layer:ModelStatus"
+    },
+    "public_methods": [
+      "process",
+      "observe",
+      "predict",
+      "promote",
+      "readapt",
+      "fallback",
+      "close",
+      "list_training_models",
+      "list_models",
+      "get_model",
+      "list_artifacts"
+    ],
+    "public_types": [
+      "ActivationResult",
+      "ArtifactInfo",
+      "ModelConfig",
+      "ModelInfo",
+      "ModelManager",
+      "ModelStatus",
+      "PredictionBatch",
+      "PredictionRecord",
+      "TrainingAccepted"
+    ],
+    "public_exceptions": [
+      "ArtifactLoadError",
+      "IncompatibleDependencyError",
+      "InsufficientTrainingDataError",
+      "InvalidConfigError",
+      "InvalidContaminationError",
+      "InvalidFeatureError",
+      "InvalidSignatureError",
+      "InvalidVersionError",
+      "ModelAlreadyActiveError",
+      "ModelFitError",
+      "ModelLayerError",
+      "ModelManagerAlreadyOpenError",
+      "ModelManagerClosedError",
+      "ModelNotActiveError",
+      "ModelNotFoundError",
+      "ModelNotTrainingError",
+      "NoArtifactsError",
+      "RegistryError",
+      "StorageError"
+    ],
+    "public_constants": [
+      "REQUIRED_SKLEARN_VERSION"
+    ]
+  },
+  "distribution": {
+    "project_name": "lab-equipment-model-layer",
+    "build_backend": "setuptools.build_meta",
+    "requires_python": ">=3.11",
+    "verified_python": "3.12.2",
+    "dependencies": {
+      "scikit-learn": "==1.9.1",
+      "numpy": ">=1.24.1",
+      "joblib": ">=1.4.0"
+    }
+  },
+  "docs": {
+    "design_and_usage": "groups/model_layer/README.md",
+    "llm_integration": "groups/model_layer/docs/LLM_INTEGRATION.md",
+    "self_audit": "groups/model_layer/docs/SELF_AUDIT.md",
+    "ownership": "groups/model_layer/OWNERS.md",
+    "changelog": "groups/model_layer/CHANGELOG.md",
+    "shared_architecture_guide": "ASSET_MANAGEMENT_FOR_LLM.md"
+  },
+  "verification": {
+    "last_audited_on": "2026-12-25",
+    "test_working_directory": "groups/model_layer",
+    "test_command": "C:\\Users\\ffbzl\\miniconda3\\python.exe -X utf8 -m unittest discover -s tests -v",
+    "tests_passed": 34,
+    "wheel_build_and_isolated_import": "passed",
+    "audit_result": "passed_with_declared_limits"
+  }
+}

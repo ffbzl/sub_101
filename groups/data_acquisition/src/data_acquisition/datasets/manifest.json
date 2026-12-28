@@ -1,0 +1,576 @@
+{
+  "schema_version": 1,
+  "generated_on": "2026-12-25",
+  "description": "预保存的粗数据快照与数据获取配置。运行时不联网，仅从本清单声明的 profile 随机抽样并加工为模型可用的定长数值特征。",
+  "coarse_format": {
+    "encoding": "UTF-8 (gzip-compressed CSV)",
+    "columns": [
+      "source_run",
+      "seq",
+      "timestamp",
+      "<channel_1>",
+      "...",
+      "<channel_n>",
+      "label"
+    ],
+    "label_values": {
+      "0": "正常（源标签）",
+      "1": "异常（源标签）",
+      "空白": "未标注/不可观测/不作二值判定"
+    },
+    "run_boundary": "source_run 变换即运行边界；窗口不跨 source_run。",
+    "seq": "每个 source_run 内从 0 开始连续递增，表示源文件行序。",
+    "timestamp": "仅用于追溯展示；空串表示源数据无时间戳。窗口按行序而非时间戳。"
+  },
+  "profiles": [
+    {
+      "profile_id": "lab_batch_distillation",
+      "signature": "实验室设备-间歇精馏装置-M202210",
+      "display_name": "实验室级间歇精馏装置（正丁醇/异丙醇/水，操作点014）",
+      "equipment_class": "laboratory_equipment",
+      "equipment_class_label": "实验室设备",
+      "description": "RPTU 等公开的实验室规模间歇精馏实验装置。选用正丁醇/异丙醇/水三元体系操作点014的两次无故障运行与一次含可观测异常运行；传感器为温度、压力、差压、液位与流量共18路。",
+      "coarse_file": "coarse/lab_batch_distillation.csv.gz",
+      "coarse_sha256": "cb3fe8132bdfd9f0e0fc2669605a1357d9de512892b14590bfe83ac038d723b3",
+      "channels": [
+        {
+          "name": "LS701",
+          "unit": null,
+          "description": "液位传感器（Level sensor）"
+        },
+        {
+          "name": "LS702",
+          "unit": null,
+          "description": "液位传感器（Level sensor）"
+        },
+        {
+          "name": "T701",
+          "unit": null,
+          "description": "温度传感器（Temperature sensor）"
+        },
+        {
+          "name": "T702",
+          "unit": null,
+          "description": "温度传感器（Temperature sensor）"
+        },
+        {
+          "name": "T703",
+          "unit": null,
+          "description": "温度传感器（Temperature sensor）"
+        },
+        {
+          "name": "T704",
+          "unit": null,
+          "description": "温度传感器（Temperature sensor）"
+        },
+        {
+          "name": "T706",
+          "unit": null,
+          "description": "温度传感器（Temperature sensor）"
+        },
+        {
+          "name": "T708",
+          "unit": null,
+          "description": "温度传感器（Temperature sensor）"
+        },
+        {
+          "name": "T709",
+          "unit": null,
+          "description": "温度传感器（Temperature sensor）"
+        },
+        {
+          "name": "T711",
+          "unit": null,
+          "description": "温度传感器（Temperature sensor）"
+        },
+        {
+          "name": "T712",
+          "unit": null,
+          "description": "温度传感器（Temperature sensor）"
+        },
+        {
+          "name": "T705",
+          "unit": null,
+          "description": "温度传感器（Temperature sensor）"
+        },
+        {
+          "name": "FT703",
+          "unit": null,
+          "description": "质量流量传感器（Mass flux sensor）"
+        },
+        {
+          "name": "FT704",
+          "unit": null,
+          "description": "质量流量传感器（Mass flux sensor）"
+        },
+        {
+          "name": "PDI701",
+          "unit": null,
+          "description": "差压传感器（Differential pressure sensor）"
+        },
+        {
+          "name": "PDI702",
+          "unit": null,
+          "description": "差压传感器（Differential pressure sensor）"
+        },
+        {
+          "name": "PY23",
+          "unit": null,
+          "description": "压力传感器（Pressure sensor）"
+        },
+        {
+          "name": "FYI702",
+          "unit": null,
+          "description": "流量传感器（Flux sensor）"
+        }
+      ],
+      "sampling": {
+        "nominal_hz": 1.0,
+        "timestamp_kind": "time_of_day_only",
+        "window_time_policy": "row_order",
+        "notes": "原始 Operation 阶段约 1 Hz；源时间列只有 HH:MM:SS、无日期，保留原字符串，不伪造日期；窗口按源行序切分且不跨运行。"
+      },
+      "source": {
+        "dataset_title": "Batch Distillation Data for Developing Machine Learning Anomaly Detection Methods",
+        "provider": "Zenodo / Rheinland-Pfälzische Technische Universität Kaiserslautern-Landau et al.",
+        "url": "https://zenodo.org/records/25055495",
+        "doi": "10.5281/zenodo.25055495",
+        "concept_doi": "10.5281/zenodo.17395543",
+        "version": "1.1.4",
+        "publication_date": "2026-12-16",
+        "authors": [
+          "Arweiler, Justus",
+          "Jungjohann, Indra",
+          "Werner, Jennifer",
+          "Muraleedharan, Aparna",
+          "Schmid, Jochen",
+          "Leitte, Heike",
+          "Burger, Jakob",
+          "Münnemann, Kerstin",
+          "Bortz, Michael",
+          "Jirasek, Fabian",
+          "Hasse, Hans"
+        ],
+        "license": "CC-BY-4.0",
+        "license_url": "https://creativecommons.org/licenses/by/4.0/",
+        "accessed_on": "2026-12-25",
+        "archives": [
+          {
+            "key": "01_Batch_Distillation_Plant_M-202210_Timeseries_Sensors.zip",
+            "sha256": "1f53b67401458735f4e12c51e84415a52a04104e150e4cc9d560ab9d39545d01",
+            "size": 36470058
+          },
+          {
+            "key": "00_Batch_Distillation_Plant_M-202210_Timeseries_Label_Anomaly_Metadata.zip",
+            "sha256": "64005cf6209424183955591ba4b96a4ed4b8533ef480ba5a3376d5041b942540",
+            "size": 1737200
+          }
+        ]
+      },
+      "provenance_summary": "Zenodo v1.1.4 的 Operation 传感器与标注；选取三元体系操作点014的 train_normal_experiment_001/002 与 test_anormal_experiment_001。标注 0→正常(0)，2/3→可观测异常(1)，1→未观测故障(空，不进正常/异常池)。",
+      "runs": [
+        {
+          "run_id": "op014_train_normal_001",
+          "role": "normal",
+          "source_file": "batch_dist_ternary_butan-1-ol+propan-2-ol+water/operating_point_014/train_normal_experiment_001.csv",
+          "rows": 5292,
+          "label_counts": {
+            "0": 5292,
+            "1": 0,
+            "unknown": 0
+          }
+        },
+        {
+          "run_id": "op014_train_normal_002",
+          "role": "normal",
+          "source_file": "batch_dist_ternary_butan-1-ol+propan-2-ol+water/operating_point_014/train_normal_experiment_002.csv",
+          "rows": 6408,
+          "label_counts": {
+            "0": 6408,
+            "1": 0,
+            "unknown": 0
+          }
+        },
+        {
+          "run_id": "op014_test_anormal_001",
+          "role": "mixed",
+          "source_file": "batch_dist_ternary_butan-1-ol+propan-2-ol+water/operating_point_014/test_anormal_experiment_001.csv",
+          "rows": 3052,
+          "label_counts": {
+            "0": 2073,
+            "1": 972,
+            "unknown": 7
+          }
+        }
+      ],
+      "feature_config": {
+        "window_size": 60,
+        "stride": 30,
+        "stats": [
+          "mean",
+          "std",
+          "min",
+          "max"
+        ],
+        "max_missing_gap": 2,
+        "scaler": "robust_median_mad"
+      }
+    },
+    {
+      "profile_id": "lab_circulation_loop_skab",
+      "signature": "实验室循环泵试验台-SKAB",
+      "display_name": "SKAB 实验室循环泵试验台（水泵与调节阀回路）",
+      "equipment_class": "laboratory_equipment",
+      "equipment_class_label": "实验室设备",
+      "description": "Skoltech Anomaly Benchmark 的实验室循环泵试验台：水泵、回路与调节阀，采集双路振动加速度、电流、压力、机体/流体温度、电压和体积流量。它是实验室台架而非商用台式仪器，归入实验室设备属性。",
+      "coarse_file": "coarse/lab_circulation_loop_skab.csv.gz",
+      "coarse_sha256": "673eeb15f0629064fd54be70f4952e01a26e832350ff596bf7bdacf30a669ea7",
+      "channels": [
+        {
+          "name": "Accelerometer1RMS",
+          "unit": "g",
+          "description": "振动加速度 RMS（Accelerometer 1）"
+        },
+        {
+          "name": "Accelerometer2RMS",
+          "unit": "g",
+          "description": "振动加速度 RMS（Accelerometer 2）"
+        },
+        {
+          "name": "Current",
+          "unit": "A",
+          "description": "电动机电流"
+        },
+        {
+          "name": "Pressure",
+          "unit": "bar",
+          "description": "水泵后回路压力"
+        },
+        {
+          "name": "Temperature",
+          "unit": "degC",
+          "description": "电动机机体温度"
+        },
+        {
+          "name": "Thermocouple",
+          "unit": "degC",
+          "description": "循环回路流体热电偶温度"
+        },
+        {
+          "name": "Voltage",
+          "unit": "V",
+          "description": "电动机电压"
+        },
+        {
+          "name": "Volume Flow RateRMS",
+          "unit": "L/min",
+          "description": "回路体积流量 RMS"
+        }
+      ],
+      "sampling": {
+        "nominal_hz": 1.0,
+        "timestamp_kind": "iso_datetime",
+        "window_time_policy": "row_order",
+        "notes": "源采样约 1 Hz，原始时间戳存在缺秒但并非伪造补点；窗口按源行序切分，不按时间重采样，不跨运行。"
+      },
+      "source": {
+        "dataset_title": "Skoltech Anomaly Benchmark (SKAB)",
+        "provider": "Skoltech / waico GitHub repository",
+        "url": "https://github.com/waico/SKAB/tree/b2c0d46c2971dcbfe71e26087b6d231998bb91c2",
+        "doi": "10.34740/kaggle/dsv/1693952",
+        "version": "v0.9 (repository snapshot)",
+        "commit": "b2c0d46c2971dcbfe71e26087b6d231998bb91c2",
+        "authors": [
+          "Katser, Iurii D.",
+          "Kozitsin, Vyacheslav O."
+        ],
+        "citation": "Iurii D. Katser and Vyacheslav O. Kozitsin, “Skoltech Anomaly Benchmark (SKAB).” Kaggle, 2020, doi: 10.34740/KAGGLE/DSV/1693952.",
+        "license": "GPL-3.0",
+        "license_url": "https://www.gnu.org/licenses/gpl-3.0.html",
+        "accessed_on": "2026-12-25",
+        "archives": [
+          {
+            "key": "SKAB-b2c0d46c2971dcbfe71e26087b6d231998bb91c2.zip",
+            "sha256": "45ac11b460e495ba2c1301c3f8e871b688b5ecfa6cd0770b4225594fe45efc80",
+            "size": 5419930
+          }
+        ]
+      },
+      "provenance_summary": "GitHub 固定提交快照。normal 池来自 anomaly-free/anomaly-free.csv（源文件声明无异常）以及 valve1/0.csv 的 anomaly=0 正常段（异常前与恢复后）；anomaly 池来自 valve1/0.csv 的 anomaly=1 标签段。另记录原始 changepoint 列未参与本项目；未修改原始数据文件。",
+      "runs": [
+        {
+          "run_id": "anomaly_free",
+          "role": "normal",
+          "source_file": "anomaly-free/anomaly-free.csv",
+          "rows": 9405,
+          "label_counts": {
+            "0": 9405,
+            "1": 0,
+            "unknown": 0
+          }
+        },
+        {
+          "run_id": "valve1_0",
+          "role": "mixed",
+          "source_file": "valve1/0.csv",
+          "rows": 1147,
+          "label_counts": {
+            "0": 746,
+            "1": 401,
+            "unknown": 0
+          }
+        }
+      ],
+      "feature_config": {
+        "window_size": 60,
+        "stride": 30,
+        "stats": [
+          "mean",
+          "std",
+          "min",
+          "max"
+        ],
+        "max_missing_gap": 2,
+        "scaler": "robust_median_mad"
+      }
+    },
+    {
+      "profile_id": "general_hydraulic_test_rig",
+      "signature": "通用液压试验台-UCI",
+      "display_name": "UCI 液压试验台（冷却/过滤回路与主工作回路）",
+      "equipment_class": "general_machinery",
+      "equipment_class_label": "泛机械设备",
+      "description": "UCI 液压系统状态监测公开数据：实验液压试验台，由主工作回路和二次冷却过滤回路组成，循环 60 秒负载并采集压力、流量、温度、振动、电机功率与冷却/效率指标。属于泛机械设备样本，不冒充实验室台式仪器。",
+      "coarse_file": "coarse/general_hydraulic_test_rig.csv.gz",
+      "coarse_sha256": "2048b3a2a8f29ddafeaee2e0e7b4c8a48e04d116e93bc3100085ca864cc8e39d",
+      "channels": [
+        {
+          "name": "PS1_mean",
+          "unit": "bar",
+          "description": "压力传感器 PS1（100 Hz）；每 60 秒循环内全部原始采样点的均值"
+        },
+        {
+          "name": "PS1_std",
+          "unit": "bar",
+          "description": "压力传感器 PS1（100 Hz）；每 60 秒循环内全部原始采样点的总体标准差（ddof=0）"
+        },
+        {
+          "name": "PS2_mean",
+          "unit": "bar",
+          "description": "压力传感器 PS2（100 Hz）；每 60 秒循环内全部原始采样点的均值"
+        },
+        {
+          "name": "PS2_std",
+          "unit": "bar",
+          "description": "压力传感器 PS2（100 Hz）；每 60 秒循环内全部原始采样点的总体标准差（ddof=0）"
+        },
+        {
+          "name": "PS3_mean",
+          "unit": "bar",
+          "description": "压力传感器 PS3（100 Hz）；每 60 秒循环内全部原始采样点的均值"
+        },
+        {
+          "name": "PS3_std",
+          "unit": "bar",
+          "description": "压力传感器 PS3（100 Hz）；每 60 秒循环内全部原始采样点的总体标准差（ddof=0）"
+        },
+        {
+          "name": "PS4_mean",
+          "unit": "bar",
+          "description": "压力传感器 PS4（100 Hz）；每 60 秒循环内全部原始采样点的均值"
+        },
+        {
+          "name": "PS4_std",
+          "unit": "bar",
+          "description": "压力传感器 PS4（100 Hz）；每 60 秒循环内全部原始采样点的总体标准差（ddof=0）"
+        },
+        {
+          "name": "PS5_mean",
+          "unit": "bar",
+          "description": "压力传感器 PS5（100 Hz）；每 60 秒循环内全部原始采样点的均值"
+        },
+        {
+          "name": "PS5_std",
+          "unit": "bar",
+          "description": "压力传感器 PS5（100 Hz）；每 60 秒循环内全部原始采样点的总体标准差（ddof=0）"
+        },
+        {
+          "name": "PS6_mean",
+          "unit": "bar",
+          "description": "压力传感器 PS6（100 Hz）；每 60 秒循环内全部原始采样点的均值"
+        },
+        {
+          "name": "PS6_std",
+          "unit": "bar",
+          "description": "压力传感器 PS6（100 Hz）；每 60 秒循环内全部原始采样点的总体标准差（ddof=0）"
+        },
+        {
+          "name": "EPS1_mean",
+          "unit": "W",
+          "description": "电动机功率 EPS1（100 Hz）；每 60 秒循环内全部原始采样点的均值"
+        },
+        {
+          "name": "EPS1_std",
+          "unit": "W",
+          "description": "电动机功率 EPS1（100 Hz）；每 60 秒循环内全部原始采样点的总体标准差（ddof=0）"
+        },
+        {
+          "name": "FS1_mean",
+          "unit": "L/min",
+          "description": "体积流量 FS1（10 Hz）；每 60 秒循环内全部原始采样点的均值"
+        },
+        {
+          "name": "FS1_std",
+          "unit": "L/min",
+          "description": "体积流量 FS1（10 Hz）；每 60 秒循环内全部原始采样点的总体标准差（ddof=0）"
+        },
+        {
+          "name": "FS2_mean",
+          "unit": "L/min",
+          "description": "体积流量 FS2（10 Hz）；每 60 秒循环内全部原始采样点的均值"
+        },
+        {
+          "name": "FS2_std",
+          "unit": "L/min",
+          "description": "体积流量 FS2（10 Hz）；每 60 秒循环内全部原始采样点的总体标准差（ddof=0）"
+        },
+        {
+          "name": "TS1_mean",
+          "unit": "degC",
+          "description": "温度 TS1（1 Hz）；每 60 秒循环内全部原始采样点的均值"
+        },
+        {
+          "name": "TS1_std",
+          "unit": "degC",
+          "description": "温度 TS1（1 Hz）；每 60 秒循环内全部原始采样点的总体标准差（ddof=0）"
+        },
+        {
+          "name": "TS2_mean",
+          "unit": "degC",
+          "description": "温度 TS2（1 Hz）；每 60 秒循环内全部原始采样点的均值"
+        },
+        {
+          "name": "TS2_std",
+          "unit": "degC",
+          "description": "温度 TS2（1 Hz）；每 60 秒循环内全部原始采样点的总体标准差（ddof=0）"
+        },
+        {
+          "name": "TS3_mean",
+          "unit": "degC",
+          "description": "温度 TS3（1 Hz）；每 60 秒循环内全部原始采样点的均值"
+        },
+        {
+          "name": "TS3_std",
+          "unit": "degC",
+          "description": "温度 TS3（1 Hz）；每 60 秒循环内全部原始采样点的总体标准差（ddof=0）"
+        },
+        {
+          "name": "TS4_mean",
+          "unit": "degC",
+          "description": "温度 TS4（1 Hz）；每 60 秒循环内全部原始采样点的均值"
+        },
+        {
+          "name": "TS4_std",
+          "unit": "degC",
+          "description": "温度 TS4（1 Hz）；每 60 秒循环内全部原始采样点的总体标准差（ddof=0）"
+        },
+        {
+          "name": "VS1_mean",
+          "unit": "mm/s",
+          "description": "振动速度 VS1（1 Hz）；每 60 秒循环内全部原始采样点的均值"
+        },
+        {
+          "name": "VS1_std",
+          "unit": "mm/s",
+          "description": "振动速度 VS1（1 Hz）；每 60 秒循环内全部原始采样点的总体标准差（ddof=0）"
+        },
+        {
+          "name": "CE_mean",
+          "unit": "%",
+          "description": "冷却效率 CE（虚拟量，1 Hz）；每 60 秒循环内全部原始采样点的均值"
+        },
+        {
+          "name": "CE_std",
+          "unit": "%",
+          "description": "冷却效率 CE（虚拟量，1 Hz）；每 60 秒循环内全部原始采样点的总体标准差（ddof=0）"
+        },
+        {
+          "name": "CP_mean",
+          "unit": "kW",
+          "description": "冷却功率 CP（虚拟量，1 Hz）；每 60 秒循环内全部原始采样点的均值"
+        },
+        {
+          "name": "CP_std",
+          "unit": "kW",
+          "description": "冷却功率 CP（虚拟量，1 Hz）；每 60 秒循环内全部原始采样点的总体标准差（ddof=0）"
+        },
+        {
+          "name": "SE_mean",
+          "unit": "%",
+          "description": "效率因子 SE（虚拟量，1 Hz）；每 60 秒循环内全部原始采样点的均值"
+        },
+        {
+          "name": "SE_std",
+          "unit": "%",
+          "description": "效率因子 SE（虚拟量，1 Hz）；每 60 秒循环内全部原始采样点的总体标准差（ddof=0）"
+        }
+      ],
+      "sampling": {
+        "nominal_hz": null,
+        "cycle_seconds": 60.0,
+        "timestamp_kind": "none_per_cycle_summary",
+        "window_time_policy": "row_order",
+        "notes": "每行对应一个原 60 秒负载循环；17 路原始传感器先在循环内计算均值/总体标准差（100 Hz、10 Hz、1 Hz 按各自全部采样点），得到 34 个粗通道；再按行序取 8 个连续循环为窗口。源数据无每行时间戳，timestamp 留空、未伪造。"
+      },
+      "source": {
+        "dataset_title": "Condition monitoring of hydraulic systems",
+        "provider": "UCI Machine Learning Repository / ZeMA gGmbH",
+        "url": "https://archive.ics.uci.edu/dataset/447/condition+monitoring+of+hydraulic+systems",
+        "doi": "10.24432/C5CW21",
+        "version": "as downloaded (no dataset version field)",
+        "authors": [
+          "Nikolai Helwig",
+          "Eliseo Pignanelli",
+          "Andreas Schütze"
+        ],
+        "citation": "Helwig, N., Pignanelli, E., & Schütze, A. (2015). Condition monitoring of hydraulic systems [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C5CW21",
+        "license": "CC-BY-4.0",
+        "license_url": "https://creativecommons.org/licenses/by/4.0/",
+        "accessed_on": "2026-12-25",
+        "archives": [
+          {
+            "key": "hydraulic+system+condition+monitoring.zip",
+            "sha256": "24128aad2ee45eea7e6b63ebbd9992cdf25d0483a2cebefbfc13bc69079af1f2",
+            "size": 76601704
+          }
+        ]
+      },
+      "provenance_summary": "UCI id=447 的 17 个原始传感器文件全部 2205 个循环，逐循环取均值和总体标准差形成粗通道；源数据含叠加的渐进部件退化等级，未据此构造二值标签，全部 label 留空并仅作无标签参考分布，异常注入采用合成特征扰动。",
+      "runs": [
+        {
+          "run_id": "hydraulic_cycles_0001_2205",
+          "role": "reference",
+          "source_file": "PS1..PS6, EPS1, FS1, FS2, TS1..TS4, VS1, CE, CP, SE (.txt, 2205 cycles each)",
+          "rows": 2205,
+          "label_counts": {
+            "0": 0,
+            "1": 0,
+            "unknown": 2205
+          }
+        }
+      ],
+      "feature_config": {
+        "window_size": 8,
+        "stride": 4,
+        "stats": [
+          "mean",
+          "std",
+          "min",
+          "max"
+        ],
+        "max_missing_gap": 2,
+        "scaler": "robust_median_mad"
+      }
+    }
+  ]
+}

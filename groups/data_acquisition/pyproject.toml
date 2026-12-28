@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lab-equipment-data-acquisition"
+version = "0.1.0"
+description = "数据获取模块：预保存数据集抽样、窗口特征加工、后台输入与开发调试控制"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.24.1"]
+
+[project.scripts]
+lab-data-acquisition-debug = "data_acquisition.debug_tool:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+data_acquisition = [
+  "py.typed",
+  "datasets/*.json",
+  "datasets/*.md",
+  "datasets/coarse/*.csv.gz",
+  "datasets/licenses/*.txt",
+]
