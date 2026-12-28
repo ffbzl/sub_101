@@ -22,6 +22,12 @@ from .http_utils import GatewayError
 from .roles import ROLE_ORDER, has_permission, permissions_for, role_public
 from .runtime import utc_now_iso
 from .service_manager import ServiceManager, ServiceManagerError
+from .work_order_api import (
+    AcquisitionSourceError,
+    RpcAcquisitionSource,
+    WorkOrderAPI,
+    build_work_order_system,
+)
 
 logger = logging.getLogger("frontend.app")
 COOKIE_NAME = "lab_session"
@@ -65,6 +71,24 @@ class FrontendApp:
         self._shutdown_callback: Callable[[], None] | None = None
         self._profiles_cache: list[dict[str, Any]] | None = None
         self._profiles_lock = threading.Lock()
+        self.acquisition_source = RpcAcquisitionSource(self.services)
+        self.work_order_system = build_work_order_system(
+            self.data_dir / "work_order", self.services
+        )
+        self.work_orders = WorkOrderAPI(
+            self.work_order_system,
+            acquisition_source=self.acquisition_source,
+            audit=self._audit,
+        )
+        self._sync_stop = threading.Event()
+        self._sync_thread: threading.Thread | None = None
+        if start_services:
+            self._sync_thread = threading.Thread(
+                target=self._work_order_sync_loop,
+                name="frontend-work-order-sync",
+                daemon=True,
+            )
+            self._sync_thread.start()
         self._routes: dict[tuple[str, str], tuple[Callable[[RequestContext], dict[str, Any]], bool, str | None]] = {
             ("GET", "/api/health"): (self._health, False, None),
             ("GET", "/api/auth/options"): (self._auth_options, False, None),
@@ -127,6 +151,26 @@ class FrontendApp:
         }
 
     # ------------------------------------------------------------- dispatch
+    def _work_order_sync_loop(self) -> None:
+        last_error_log = 0.0
+        while not self._sync_stop.is_set():
+            try:
+                self.work_orders.sync_from_acquisition()
+            except AcquisitionSourceError:
+                pass
+            except Exception as exc:  # noqa: BLE001 - background sync must keep running
+                now = time.monotonic()
+                if now - last_error_log > 10.0:
+                    logger.warning("work-order background sync failed: %s", exc)
+                    last_error_log = now
+            self._sync_stop.wait(1.0)
+
+    def close(self) -> None:
+        self._sync_stop.set()
+        thread = self._sync_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=3.0)
+
     def set_shutdown_callback(self, callback: Callable[[], None]) -> None:
         self._shutdown_callback = callback
 
@@ -151,6 +195,10 @@ class FrontendApp:
         headers: Mapping[str, str],
     ) -> tuple[int, dict[str, Any], list[tuple[str, str]]]:
         route = self._routes.get((method, path))
+        if route is None and (
+            path == "/api/work-orders" or path.startswith("/api/work-orders/")
+        ):
+            route = (self._work_order_entry, True, None)
         if route is None:
             raise GatewayError(404, "not_found", "接口不存在")
         handler, requires_auth, permission = route
@@ -173,7 +221,7 @@ class FrontendApp:
             user=user,
             session=session,
         )
-        if requires_auth and method == "POST":
+        if requires_auth and method in {"POST", "PATCH", "DELETE"}:
             supplied_csrf = headers.get("X-CSRF-Token")
             if session is None or not self.sessions.verify_csrf(session, supplied_csrf):
                 raise GatewayError(403, "csrf_invalid", "请求校验失败，请刷新页面后重试")
@@ -182,6 +230,9 @@ class FrontendApp:
                 raise GatewayError(403, "forbidden", "当前身份无权执行此操作")
         result = handler(context)
         return 200, {"ok": True, **(result or {})}, context.response_headers
+
+    def _work_order_entry(self, ctx: RequestContext) -> dict[str, Any]:
+        return self.work_orders.handle(ctx)
 
     # ------------------------------------------------------------- helpers
     @staticmethod

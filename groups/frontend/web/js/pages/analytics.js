@@ -90,7 +90,7 @@ export async function mountAnalytics(container, ctx) {
       <div>
         <p class="eyebrow">SIGNAL ANALYSIS</p>
         <h1>监测分析</h1>
-        <p class="page-subtitle">在同一条时间线上对照异常分数、当时阈值、输入来源与模型版本；这里只展示原始结果，不计算健康度。</p>
+        <p class="page-subtitle">在同一条时间线上对照异常分数、当时阈值、输入来源与模型版本；本页展示模型原始结果，健康度与告警请见“工单与维修”。</p>
       </div>
       <div class="page-actions">
         <span class="last-updated">${state.fetchedAt ? `上次更新 ${escapeHtml(formatShortDateTime(state.fetchedAt))}` : "正在读取…"}</span>

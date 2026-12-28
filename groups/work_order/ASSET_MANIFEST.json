@@ -1,0 +1,400 @@
+{
+  "schema_version": 1,
+  "asset_id": "work_order",
+  "title": "实验室设备异常监测平台工单与维修模块（模型状态整理、健康度、告警分级、维修工单、检修记录、维修人员与统计）",
+  "owner_group": "工单与维修小组",
+  "version": "0.1.0",
+  "status": "ready_for_integration",
+  "root": "groups/work_order",
+  "write_boundary": [
+    "groups/work_order/**"
+  ],
+  "shared_inputs_readonly": [
+    "维修与工单模块设计要求.txt",
+    "选题.docx",
+    "前端模块设计要求.txt",
+    "模型模块设计要求.txt",
+    "数据获取模块设计要求.txt",
+    "ASSET_MANAGEMENT_FOR_LLM.md",
+    ".gitattributes"
+  ],
+  "read_only_dependencies": [
+    {
+      "asset": "model_layer",
+      "root": "groups/model_layer",
+      "verified_version": "0.1.1",
+      "interface": "仅 model_layer 顶层公开 ModelManager.list_models()（公开 ModelInfo.to_dict() 字段）用于读取当前模型状态；未导入 model_layer 私有成员，未读写 registry.json/artifacts/training；不调用 promote/readapt/fallback/process。",
+      "integration_doc": "groups/model_layer/docs/LLM_INTEGRATION.md"
+    },
+    {
+      "asset": "data_acquisition",
+      "root": "groups/data_acquisition",
+      "verified_version": "0.1.0",
+      "interface": "仅消费公开 SampleEvent.to_dict() 字段与 AcquisitionEngine.history()/ControlClient.history() 结果；不创建引擎、不启动 ticker、不调用 /dev/promote。",
+      "integration_doc": "groups/data_acquisition/docs/INTEGRATION.md"
+    },
+    {
+      "asset": "frontend",
+      "root": "groups/frontend",
+      "verified_version": "0.1.0",
+      "interface": "对齐公开文档中的角色代码（system_admin/lab_admin/maintenance）与 User.to_actor() 四字段；前端负责认证/会话/CSRF/HTTP/UI，本模块不读取 users.json、不修改前端资产；后续接线见本组 docs/INTEGRATION.md。",
+      "integration_doc": "groups/frontend/docs/API.md"
+    }
+  ],
+  "python": {
+    "package": "work_order",
+    "source_layout": "src",
+    "import_roots": [
+      "groups/work_order/src"
+    ],
+    "requires_python": ">=3.11",
+    "verified_python": "3.12.2",
+    "runtime_dependencies": "Python 标准库；无第三方运行时依赖",
+    "optional_integration": {
+      "model_layer": "0.1.1 (scikit-learn==1.9.1, numpy>=1.24.1, joblib>=1.4.0)",
+      "data_acquisition": "0.1.0 (numpy>=1.24.1)",
+      "note": "核心导入与策略/工单逻辑不依赖其他小组；真实联动测试在本机同时导入两个只读兄弟组件，运行数据在临时目录。"
+    },
+    "public_entrypoints": {
+      "service": "work_order:WorkOrderSystem",
+      "storage_default": "work_order:default_storage_dir",
+      "model_state_adapter": "work_order:ModelLayerStateSource",
+      "model_state_protocol": "work_order:ModelStateSource",
+      "model_state_normalizer": "work_order:normalize_model_state",
+      "policy_functions": "work_order:excess_ratio / observation_severity / grade_observation / compute_health_score / health_band_for",
+      "permissions": "work_order:permissions_for_role / role_has_permission",
+      "integration_doc": "groups/work_order/docs/INTEGRATION.md"
+    },
+    "public_methods": {
+      "WorkOrderSystem": [
+        "get_policy",
+        "get_current_state",
+        "get_device_state",
+        "ingest_acquisition_event",
+        "record_prediction",
+        "sync_from_acquisition",
+        "register_technician",
+        "update_technician",
+        "list_technicians",
+        "list_alerts",
+        "get_alert",
+        "acknowledge_alert",
+        "assign_alert",
+        "resolve_alert",
+        "dismiss_alert",
+        "create_work_order_from_alert",
+        "create_work_order",
+        "list_work_orders",
+        "get_work_order",
+        "assign_work_order",
+        "claim_work_order",
+        "accept_work_order",
+        "add_repair_record",
+        "complete_work_order",
+        "reopen_work_order",
+        "verify_work_order",
+        "cancel_work_order",
+        "list_notifications",
+        "mark_notification_read",
+        "mark_all_notifications_read",
+        "get_statistics"
+      ],
+      "WorkOrderSystem_properties": [
+        "storage_dir",
+        "store_path",
+        "policy"
+      ],
+      "ModelLayerStateSource": [
+        "list_model_states",
+        "describe"
+      ],
+      "ModelStateSource": [
+        "list_model_states"
+      ]
+    },
+    "public_functions": [
+      "default_storage_dir",
+      "normalize_model_state",
+      "excess_ratio",
+      "observation_severity",
+      "grade_observation",
+      "compute_health_score",
+      "health_band_for",
+      "permissions_for_role",
+      "role_has_permission"
+    ],
+    "public_types": [
+      "Actor",
+      "AlertGrade",
+      "AlertStatus",
+      "WorkOrderPriority",
+      "WorkOrderStatus",
+      "HealthBand",
+      "RepairRecordKind",
+      "MaintenancePolicy",
+      "HealthPolicy",
+      "AlertPolicy",
+      "SlaPolicy"
+    ],
+    "public_exceptions": [
+      "WorkOrderError",
+      "InvalidRequestError",
+      "InvalidActorError",
+      "PermissionDeniedError",
+      "NotFoundError",
+      "AlertNotFoundError",
+      "WorkOrderNotFoundError",
+      "TechnicianNotFoundError",
+      "NotificationNotFoundError",
+      "DeviceNotFoundError",
+      "ConflictError",
+      "InvalidStateTransitionError",
+      "TechnicianExistsError",
+      "TechnicianUnavailableError",
+      "ModelStateUnavailableError",
+      "AcquisitionSourceError",
+      "StorageError",
+      "CorruptStoreError"
+    ],
+    "public_constants": [
+      "__version__",
+      "DEFAULT_POLICY",
+      "ROLE_CODES",
+      "ROLE_LABELS",
+      "ROLE_SYSTEM_ADMIN",
+      "ROLE_LAB_ADMIN",
+      "ROLE_MAINTENANCE",
+      "ADMIN_ROLES",
+      "ROLE_PERMISSIONS",
+      "ALL_PERMISSIONS",
+      "ACTIVE_ALERT_STATUSES",
+      "ACTIVE_WORK_ORDER_STATUSES",
+      "GRADE_LABELS",
+      "GRADE_ORDER",
+      "GRADE_RANK",
+      "ALERT_STATUS_LABELS",
+      "PRIORITY_LABELS",
+      "PRIORITY_ORDER",
+      "WORK_ORDER_STATUS_LABELS",
+      "WORK_ORDER_STATUS_ORDER",
+      "HEALTH_BAND_LABELS",
+      "HEALTH_BAND_ORDER",
+      "REPAIR_RECORD_KIND_LABELS",
+      "REPAIR_RECORD_KINDS",
+      "MODEL_STATE_LABELS",
+      "STORE_FILENAME",
+      "STORE_SCHEMA_VERSION"
+    ]
+  },
+  "roles": {
+    "codes": [
+      "system_admin",
+      "lab_admin",
+      "maintenance"
+    ],
+    "labels": {
+      "system_admin": "系统管理员",
+      "lab_admin": "实验室管理员",
+      "maintenance": "维修人员"
+    },
+    "actor_fields": [
+      "id",
+      "name",
+      "employee_id",
+      "role"
+    ],
+    "note": "与前端 roles.py 代码与 auth.User.to_actor() 对齐；认证、会话、CSRF 属于前端，本模块仅按 actor.role 做模块内权限与归属校验。"
+  },
+  "permissions": {
+    "read_all_roles": [
+      "state.read",
+      "alerts.read",
+      "work_orders.read",
+      "technicians.read",
+      "statistics.read",
+      "notifications.read"
+    ],
+    "admin_roles_only": [
+      "alerts.acknowledge",
+      "alerts.assign",
+      "alerts.resolve",
+      "alerts.dismiss",
+      "work_orders.create",
+      "work_orders.assign",
+      "work_orders.verify",
+      "work_orders.reopen",
+      "work_orders.cancel",
+      "technicians.manage"
+    ],
+    "maintenance_only": [
+      "work_orders.claim",
+      "work_orders.accept",
+      "work_orders.complete"
+    ],
+    "owner_constrained": [
+      "work_orders.record"
+    ],
+    "role_matrix": {
+      "system_admin": "read + admin + record",
+      "lab_admin": "read + admin + record",
+      "maintenance": "read + claim/accept/complete + record(own in_progress)"
+    }
+  },
+  "policy": {
+    "formulas": "见 README.md 第 4 节与 docs/INTEGRATION.md 第 6 节；不把 anomaly_score 当概率、不重算 is_anomaly。",
+    "health": {
+      "window_size": 20,
+      "decay": 0.6,
+      "scale_floor": 0.05,
+      "severity_floor": 0.2,
+      "severity_half_point": 0.25,
+      "healthy_min": 85.0,
+      "watch_min": 70.0,
+      "degraded_min": 40.0,
+      "version_window_rule": "新 model_version 的首条预测重置该设备健康窗口；旧版本健康分仅保留在 stale 状态的 last_known_score。"
+    },
+    "alerts": {
+      "low_max_ratio": 0.05,
+      "medium_max_ratio": 0.15,
+      "high_max_ratio": 0.3,
+      "bands": "ratio < low_max_ratio -> low；< medium_max_ratio -> medium；< high_max_ratio -> high；否则 critical"
+    },
+    "sla_minutes": {
+      "low": 4320,
+      "medium": 1440,
+      "high": 480,
+      "critical": 120
+    },
+    "auto_assign_alerts": true,
+    "dedupe_history_size": 1000
+  },
+  "lifecycle": {
+    "alert_statuses": [
+      "open",
+      "acknowledged",
+      "converted",
+      "resolved",
+      "dismissed"
+    ],
+    "active_alert_statuses": [
+      "open",
+      "acknowledged",
+      "converted"
+    ],
+    "work_order_statuses": [
+      "open",
+      "assigned",
+      "in_progress",
+      "completed",
+      "closed",
+      "cancelled"
+    ],
+    "active_work_order_statuses": [
+      "open",
+      "assigned",
+      "in_progress",
+      "completed"
+    ],
+    "repair_record_kinds": [
+      "note",
+      "diagnosis",
+      "repair",
+      "part_replacement"
+    ],
+    "notification_kinds": [
+      "alert_created",
+      "alert_escalated",
+      "alert_assigned",
+      "work_order_created",
+      "work_order_assigned",
+      "work_order_completed",
+      "work_order_reopened",
+      "work_order_closed",
+      "work_order_cancelled"
+    ]
+  },
+  "runtime": {
+    "default_storage_dir": "%LOCALAPPDATA%/LabMonitorData/work_order (Windows); $XDG_STATE_HOME/LabMonitorData/work_order or ~/.local/state/... (non-Windows)",
+    "override_env": "LAB_MONITOR_WORK_ORDER_HOME",
+    "outside_repo": true,
+    "store_file": "store.json",
+    "store_schema_version": 1,
+    "persistence": "原子临时文件 + fsync + os.replace；写失败抛 StorageError 且不替换内存；损坏/版本不符抛 CorruptStoreError 不覆盖",
+    "thread_safety": "进程内 RLock；所有公开修改为串行事务",
+    "single_writer": true,
+    "cross_process_lock": false,
+    "network_listener": false,
+    "scheduler_thread": false,
+    "stored_sections": [
+      "counters",
+      "technicians",
+      "observations",
+      "seen_event_keys",
+      "alerts",
+      "work_orders",
+      "notifications"
+    ]
+  },
+  "out_of_scope": [
+    "前端页面、HTTP 网关、登录/会话/CSRF、操作审计文件",
+    "模型训练/转正/再适应/回退/成果管理",
+    "数据获取、特征加工、定时 ticker",
+    "设备台账（单设备编号、实验室归属、设备责任人）",
+    "短信/邮件/企业 IM 等外部推送通道",
+    "完整维保计划/巡检排程、值班排班",
+    "备件库存/采购/成本核算、报表导出",
+    "检出率/误报率统计评估"
+  ],
+  "docs": {
+    "design_and_usage": "groups/work_order/README.md",
+    "integration_contract": "groups/work_order/docs/INTEGRATION.md",
+    "self_audit": "groups/work_order/docs/SELF_AUDIT.md",
+    "ownership": "groups/work_order/OWNERS.md",
+    "changelog": "groups/work_order/CHANGELOG.md",
+    "shared_architecture_guide": "ASSET_MANAGEMENT_FOR_LLM.md"
+  },
+  "verification": {
+    "last_audited_on": "2026-12-28",
+    "test_working_directory": "groups/work_order",
+    "test_command": "C:\\Users\\ffbzl\\miniconda3\\python.exe -X utf8 -m unittest discover -s tests -v",
+    "tests_total": 24,
+    "tests_passed": 24,
+    "tests_failed": 0,
+    "tests_seconds_approx": 5.7,
+    "test_modules": [
+      {
+        "path": "tests/test_policy.py",
+        "tests": 7,
+        "scope": "告警分级半开边界、超额比/scale floor、严重度、健康度衰减窗口与恢复、分档、非法输入/策略校验、权限矩阵"
+      },
+      {
+        "path": "tests/test_service.py",
+        "tests": 16,
+        "scope": "摄入/去重/训练与失败忽略/同步形状、告警升级与生命周期、工单全生命周期与权限、claim/cancel/overdue、名册与自动分派/停用、模型状态可见性/陈旧/错误、重启持久化/损坏、落盘失败回滚与进行中改派、通知可见性、统计/MTTR/备件、并发摄入、输入校验"
+      },
+      {
+        "path": "tests/test_integration.py",
+        "tests": 1,
+        "scope": "真实 model_layer 0.1.1 + data_acquisition 0.1.0：训练忽略、转正、真实预测与告警、转单/受理/记录/完成、公开 history 重放幂等、readapt 后健康度 stale 与 v2 新基准"
+      }
+    ],
+    "python": "3.12.2",
+    "scikit_learn": "1.9.1",
+    "numpy": "2.5.5",
+    "real_model_layer_integration": "passed (model_layer 0.1.1)",
+    "real_data_acquisition_integration": "passed (data_acquisition 0.1.0)",
+    "runtime_data_outside_repo": true,
+    "contract_groups_modified": [],
+    "audit_result": "passed_with_declared_limits"
+  },
+  "known_limits": [
+    "无独立 HTTP 服务/页面/登录：由前端后续接入并负责认证、CSRF、会话、审计与路由（建议映射见 docs/INTEGRATION.md 第 10 节）",
+    "设备以 signature 为键；未实现设备台账，无单物理设备编号/实验室/设备责任人",
+    "站内通知只是持久化发件箱，不含短信/邮件/IM 外部推送",
+    "不含巡检计划/周期维保排程、备件库存/采购/成本、报表导出",
+    "无跨进程文件锁，同一 storage_dir 必须单写者；接入后需宿主保证单例与生命周期",
+    "告警/通知历史不自动归档清理；长期运行需运维备份/归档",
+    "健康度/告警阈值为可解释工程默认值，未经真实故障标注统计校准，不构成检出率/误报率评估",
+    "真实模型与数据获取为测试中联动；未改动/未要求其他小组修改任何资产"
+  ]
+}

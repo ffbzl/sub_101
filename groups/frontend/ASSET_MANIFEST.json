@@ -1,19 +1,27 @@
 {
   "schema_version": 1,
   "asset_id": "frontend",
-  "title": "实验室设备异常监测平台用户前端（本地 Web 网关、身份入口、模型控制与数据可视化）",
+  "title": "实验室设备异常监测平台用户前端（本地 Web 网关、身份入口、模型控制、数据可视化与工单维修整合）",
   "owner_group": "前端小组",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "status": "ready_for_integration",
   "root": "groups/frontend",
   "write_boundary": [
     "groups/frontend/**",
     "LabMonitor.exe (user-mandated root launcher artifact)"
   ],
+  "integrated_modules": [
+    {
+      "asset": "work_order",
+      "version": "0.1.0",
+      "mode": "embedded WorkOrderSystem owned by the frontend gateway; public API and RPC adapters only"
+    }
+  ],
   "shared_inputs_readonly": [
     "前端模块设计要求.txt",
     "模型模块设计要求.txt",
     "数据获取模块设计要求.txt",
+    "维修与工单模块设计要求.txt",
     "选题.docx",
     "ASSET_MANAGEMENT_FOR_LLM.md"
   ],
@@ -31,6 +39,13 @@
       "verified_version": "0.1.0",
       "interface": "仅 data_acquisition 顶层公开的 DatasetCatalog、AcquisitionEngine、SampleEvent 与 error 类型；通过嵌入式公开 ticker 和公开 model_port 协议调用模型 process，不使用独立调试服务作为控制面，不暴露 /dev/promote",
       "integration_doc": "groups/data_acquisition/docs/INTEGRATION.md"
+    },
+    {
+      "asset": "work_order",
+      "root": "groups/work_order",
+      "verified_version": "0.1.0",
+      "interface": "仅 work_order 顶层公开导出：WorkOrderSystem、公开 DTO/标签、WorkOrderError 及子类、AcquisitionSourceError、permissions_for_role/role_has_permission；网关为唯一写者，模型状态与数据历史通过现有宿主 RPC 只读适配，不访问模型/数据/工单内部存储",
+      "integration_doc": "groups/work_order/docs/INTEGRATION.md"
     }
   ],
   "launcher": {
@@ -46,10 +61,11 @@
     "requires_python": ">=3.11",
     "verified_python": "3.12.2",
     "verified_environment": "C:\\Users\\ffbzl\\miniconda3\\python.exe",
-    "gateway_runtime_dependencies": "标准库",
+    "gateway_runtime_dependencies": "标准库（含嵌入的 work_order 0.1.0，无额外第三方依赖）",
     "integration_requirements": {
       "model_layer": "0.1.1 (scikit-learn==1.9.1, numpy>=1.24.1, joblib>=1.4.0)",
-      "data_acquisition": "0.1.0 (numpy>=1.24.1)"
+      "data_acquisition": "0.1.0 (numpy>=1.24.1)",
+      "work_order": "0.1.0 (标准库，无额外运行时依赖)"
     },
     "module_cli": "python -X utf8 -m frontend --port 8770 --open",
     "import_root": "groups/frontend/src",
@@ -69,6 +85,7 @@
       "#/models",
       "#/acquisition",
       "#/analytics",
+      "#/workorders",
       "#/datasets"
     ]
   },
@@ -90,7 +107,8 @@
       "logs/frontend.log",
       "logs/model_host.log",
       "logs/acquisition_host.log",
-      "model_store/"
+      "model_store/",
+      "work_order/store.json"
     ],
     "user_store_fields": [
       "id",
@@ -103,7 +121,8 @@
     "password_storage": false,
     "sessions": "内存会话，12 小时有效；Cookie HttpOnly + SameSite=Strict + CSRF",
     "event_history": "数据获取宿主内存最多 200 条，宿主重启清空",
-    "model_state": "由 model_layer 公开 storage_dir 持久化（registry.json/artifacts/training 只归模型层读写）"
+    "model_state": "由 model_layer 公开 storage_dir 持久化（registry.json/artifacts/training 只归模型层读写）",
+    "work_order_state": "由 work_order 0.1.0 的 WorkOrderSystem 管理并原子写入 work_order/store.json；网关为唯一写者"
   },
   "roles": [
     "system_admin",
@@ -141,6 +160,59 @@
       "system.read"
     ]
   },
+  "work_order_permissions": {
+    "source": "work_order.permissions_for_role；由 /api/work-orders/meta 下发，网关每条路由再次校验",
+    "system_admin": [
+      "state.read",
+      "alerts.read",
+      "work_orders.read",
+      "technicians.read",
+      "statistics.read",
+      "notifications.read",
+      "alerts.acknowledge",
+      "alerts.assign",
+      "alerts.resolve",
+      "alerts.dismiss",
+      "work_orders.create",
+      "work_orders.assign",
+      "work_orders.verify",
+      "work_orders.reopen",
+      "work_orders.cancel",
+      "technicians.manage",
+      "work_orders.record"
+    ],
+    "lab_admin": [
+      "state.read",
+      "alerts.read",
+      "work_orders.read",
+      "technicians.read",
+      "statistics.read",
+      "notifications.read",
+      "alerts.acknowledge",
+      "alerts.assign",
+      "alerts.resolve",
+      "alerts.dismiss",
+      "work_orders.create",
+      "work_orders.assign",
+      "work_orders.verify",
+      "work_orders.reopen",
+      "work_orders.cancel",
+      "technicians.manage",
+      "work_orders.record"
+    ],
+    "maintenance": [
+      "state.read",
+      "alerts.read",
+      "work_orders.read",
+      "technicians.read",
+      "statistics.read",
+      "notifications.read",
+      "work_orders.claim",
+      "work_orders.accept",
+      "work_orders.complete",
+      "work_orders.record"
+    ]
+  },
   "http_routes": [
     "GET /api/health",
     "GET /api/auth/options",
@@ -163,6 +235,35 @@
     "POST /api/acquisition/interval",
     "POST /api/acquisition/pause",
     "POST /api/acquisition/resume",
+    "GET /api/work-orders/meta",
+    "GET /api/work-orders/policy",
+    "GET /api/work-orders/state",
+    "GET /api/work-orders/statistics",
+    "GET /api/work-orders/devices/{signature}",
+    "GET /api/work-orders/technicians",
+    "POST /api/work-orders/technicians",
+    "PATCH /api/work-orders/technicians/{employee_id}",
+    "GET /api/work-orders/alerts",
+    "GET /api/work-orders/alerts/{alert_id}",
+    "POST /api/work-orders/alerts/{alert_id}/ack",
+    "POST /api/work-orders/alerts/{alert_id}/assign",
+    "POST /api/work-orders/alerts/{alert_id}/resolve",
+    "POST /api/work-orders/alerts/{alert_id}/dismiss",
+    "POST /api/work-orders/alerts/{alert_id}/convert",
+    "GET /api/work-orders/notifications",
+    "POST /api/work-orders/notifications/read-all",
+    "POST /api/work-orders/notifications/{notification_id}/read",
+    "GET /api/work-orders",
+    "POST /api/work-orders",
+    "GET /api/work-orders/{work_order_id}",
+    "POST /api/work-orders/{work_order_id}/assign",
+    "POST /api/work-orders/{work_order_id}/claim",
+    "POST /api/work-orders/{work_order_id}/accept",
+    "POST /api/work-orders/{work_order_id}/records",
+    "POST /api/work-orders/{work_order_id}/complete",
+    "POST /api/work-orders/{work_order_id}/reopen",
+    "POST /api/work-orders/{work_order_id}/verify",
+    "POST /api/work-orders/{work_order_id}/cancel",
     "GET /api/system/processes",
     "POST /api/system/start",
     "POST /api/system/stop",
@@ -174,7 +275,9 @@
     "模型管理",
     "数据接入",
     "监测分析",
+    "工单与维修（设备健康/告警中心/维修工单/维修团队/维修统计）",
     "数据集与来源",
+    "站内通知（顶栏弹窗）",
     "后台服务（模态）",
     "身份入口（登录/注册）"
   ],
@@ -182,18 +285,21 @@
     "gateway": "frontend/__main__.py",
     "model_host": "frontend/adapters/model_host.py",
     "acquisition_host": "frontend/adapters/acquisition_host.py",
+    "work_order_writer": "frontend gateway（进程内 WorkOrderSystem，唯一写者）",
+    "work_order_sync": "frontend-work-order-sync 后台线程，约每 1 秒调用公开 sync_from_acquisition 并用事件键去重；主要读接口前也会即时同步",
     "single_model_writer": true,
+    "single_acquisition_engine_writer": true,
+    "single_work_order_writer": true,
     "internal_transport": "loopback JSON RPC + per-launch random token, not exposed to browser",
     "orphan_protection": "宿主父进程 stdin 管道 EOF 监视线程（原始 fd os.read）"
   },
   "out_of_scope": [
     "设备台账",
-    "健康度评分",
-    "告警分级与推送",
-    "工单与维修",
-    "维保计划/备件",
+    "独立维保计划",
+    "备件库存与成本管理",
     "报表审批",
-    "密码认证与生产多租户鉴权"
+    "密码认证与生产多租户鉴权",
+    "定时再适应调度与工单策略在线编辑"
   ],
   "docs": {
     "readme": "groups/frontend/README.md",
@@ -209,20 +315,56 @@
     "last_audited_on": "2026-12-28",
     "test_working_directory": "groups/frontend",
     "python_test_command": "C:\\Users\\ffbzl\\miniconda3\\python.exe -X utf8 -m unittest discover -s tests -v",
-    "python_tests_total": 7,
-    "python_tests_passed": 7,
+    "python_tests_total": 8,
+    "python_tests_passed": 8,
     "python_tests_failed": 0,
     "python_test_modules": [
       "tests/test_auth_gateway.py (6 tests)",
-      "tests/test_end_to_end.py (1 test)"
+      "tests/test_end_to_end.py (1 test)",
+      "tests/test_work_order_integration.py (1 test)"
     ],
     "node_unit_command": "node --test tests/utils.test.mjs",
     "node_unit_tests_passed": 5,
     "browser_e2e_command": "npm --prefix tests run test:e2e",
     "browser_e2e_checks_passed": 15,
+    "browser_work_order_e2e_command": "C:\\Users\\ffbzl\\miniconda3\\python.exe -X utf8 tests/run_workorders_e2e.py",
+    "browser_work_order_e2e_checks_passed": 8,
     "browser": "Chrome 158.0.8127.38 (headless), playwright-core 1.66.1; 1440×1000 desktop + 390×844 mobile overflow check",
-    "real_model_layer_integration": "passed (model_layer 0.1.1, scikit-learn 1.9.1, data_acquisition 0.1.0)",
-    "launcher_verified": "实际以 LabMonitor.exe 启动并在 4.6s 内健康；二次启动约 1.0s 复用同一网关；清除运行目录后完整 E2E 通过",
+    "mobile_check": "工单与维修五个标签页在 390×844 下均无横向溢出；既有身份入口/总览/模型管理/数据接入/数据集检查通过",
+    "real_model_layer_integration": "passed (model_layer 0.1.1, data_acquisition 0.1.0, work_order 0.1.0, scikit-learn 1.9.1)",
+    "default_runtime_model_verification": {
+      "data_dir": "%LOCALAPPDATA%/LabMonitorData/frontend",
+      "reset": false,
+      "signature": "实验室设备-间歇精馏装置-M202210",
+      "training_samples_before": 20,
+      "activated_version": 1,
+      "threshold": 0.5844553046496846,
+      "contamination": 0.05,
+      "prediction_events_checked": 3,
+      "prediction_model_version": 1,
+      "scores": [
+        0.4546,
+        0.4156,
+        0.5839
+      ],
+      "is_anomaly": [
+        false,
+        false,
+        false
+      ],
+      "health": {
+        "available": true,
+        "score": 100.0,
+        "band": "healthy",
+        "observation_count": 3
+      },
+      "final_hosts": {
+        "model": "running",
+        "acquisition": "running"
+      },
+      "final_streams": []
+    },
+    "launcher_verified": "实际以 LabMonitor.exe 启动并在 4.6s 内健康；二次启动约 1.0s 复用同一网关；清除运行目录后完整 E2E 通过；0.2.0 默认数据验证再次实际重启",
     "screenshots": [
       "docs/screenshots/01-auth.png",
       "docs/screenshots/02-register.png",
@@ -235,15 +377,20 @@
       "docs/screenshots/09-logout-dialog.png",
       "docs/screenshots/10-services.png",
       "docs/screenshots/11-acquisition-readonly.png",
-      "docs/screenshots/12-stopped.png"
+      "docs/screenshots/12-stopped.png",
+      "docs/screenshots/13-workorders-health.png",
+      "docs/screenshots/14-workorders-alerts.png",
+      "docs/screenshots/15-workorders-order.png",
+      "docs/screenshots/16-workorders-stats.png"
     ],
     "audit_result": "passed_with_declared_limits"
   },
   "known_limits": [
     "本机身份无密码，仅适用于开发/演示，不是生产鉴权",
     "启动器依赖本机 Python 3.11+ 与 scikit-learn 1.9.1，不是自带运行时的独立安装包",
-    "三份预保存数据配置；数据获取事件历史仅在宿主内存（最多 200 条），宿主重启清空",
-    "未实现健康度、告警分级、工单/维修/维保，未提供定时再适应调度",
+    "三份预保存数据配置；数据获取事件历史仅在宿主内存（最多 200 条），宿主重启清空；后台工单同步约每秒一次，滚出历史窗口的事件无法找回",
+    "工单采用 work_order 0.1.0 默认策略且只读展示；备件更换只登记、不扣库存；不提供独立维保计划、备件库存/成本、设备台账、报表审批或定时再适应调度",
+    "工单状态单写者、无跨进程写锁；同一存储目录只能由一个网关写入，多标签页共享后台且无多租户隔离",
     "网关/宿主只绑定回环地址，无速率限制与 TLS；不得暴露到外网",
     "浏览器 E2E 需要全新运行目录；playwright-core 仅开发验收使用"
   ]

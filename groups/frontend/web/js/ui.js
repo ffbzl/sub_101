@@ -150,6 +150,7 @@ export function actionDialog({
   cancelLabel = "取消",
   tone = "primary",
   onConfirm,
+  onReady = null,
 }) {
   return new Promise((resolve) => {
     let settled = false;
@@ -206,6 +207,16 @@ export function actionDialog({
         setError(error?.message || "操作失败，请稍后重试");
       }
     });
+    if (typeof onReady === "function") {
+      onReady({
+        bodyEl: modal.bodyEl,
+        footerEl: modal.footerEl,
+        cancelButton,
+        confirmButton,
+        setError,
+        setBusy,
+      });
+    }
     setTimeout(() => confirmButton.focus({ preventScroll: true }), 60);
   });
 }

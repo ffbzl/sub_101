@@ -56,6 +56,7 @@ _MAX_API_BODY = 256 * 1024
 class GatewayHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 128
     app: FrontendApp
 
     def __init__(self, address: tuple[str, int], handler: type[BaseHTTPRequestHandler], app: FrontendApp) -> None:
@@ -94,18 +95,23 @@ class GatewayHandler(BaseHTTPRequestHandler):
         extra_headers: list[tuple[str, str]] | None = None,
     ) -> None:
         data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
-        self._security_headers()
-        for key, value in extra_headers or []:
-            self.send_header(key, value)
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.write(data)
-        self.wfile.flush()
-        self.close_connection = True
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self._security_headers()
+            for key, value in extra_headers or []:
+                self.send_header(key, value)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(data)
+            self.wfile.flush()
+        except (ConnectionError, OSError):
+            # The browser navigated away or closed the tab mid-response.
+            pass
+        finally:
+            self.close_connection = True
 
     def _send_api_error(self, status: int, code: str, message: str) -> None:
         self._send_json(status, {"ok": False, "error": {"code": code, "message": message}})
@@ -184,7 +190,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if not parsed.path.startswith("/api/"):
             self._serve_static(parsed.path)
             return
-        if self.command == "POST":
+        if self.command in {"POST", "PATCH", "DELETE"}:
             origin = self.headers.get("Origin")
             if origin is not None and origin not in self._allowed_origins():
                 self._send_api_error(403, "invalid_origin", "cross-origin requests are not allowed")
@@ -192,7 +198,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         try:
             if self.command == "GET":
                 payload: dict[str, Any] = {}
-            elif self.command == "POST":
+            elif self.command in {"POST", "PATCH", "DELETE"}:
                 payload = self._read_json()
             else:
                 self._send_api_error(405, "method_not_allowed", "method not allowed")
@@ -274,11 +280,14 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging(data_dir)
     services: ServiceManager | None = None
     server: GatewayHTTPServer | None = None
+    app: FrontendApp | None = None
     state_path = gateway_state_path(data_dir)
     started_at = utc_now_iso()
     try:
         services = ServiceManager(data_dir, start_on_boot=not args.no_services)
-        app = FrontendApp(data_dir, services=services)
+        app = FrontendApp(
+            data_dir, services=services, start_services=not args.no_services
+        )
         server = GatewayHTTPServer((args.host, args.port), GatewayHandler, app)
         actual_port = int(server.server_address[1])
         info = gateway_state(data_dir, actual_port)
@@ -324,6 +333,8 @@ def main(argv: list[str] | None = None) -> int:
                 server.server_close()
             except OSError:
                 pass
+        if app is not None:
+            app.close()
         if services is not None:
             services.close_all()
         try:

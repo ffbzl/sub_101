@@ -116,7 +116,7 @@ export async function mountDatasets(container, ctx) {
       ${error && profiles.length ? `<div class="callout callout-warning"><span class="callout-icon">${icon("alert", { size: 17 })}</span><div><strong>刷新失败，正在显示上一次读取结果</strong><span>${escapeHtml(error)}</span></div></div>` : ""}
       ${body}
       <div class="data-footnote">
-        <span>${icon("info", { size: 14 })}前端模块 v0.1.0 · 仅通过公开接口读取配置、模型与事件，不修改数据获取模块的清单或快照。</span>
+        <span>${icon("info", { size: 14 })}前端模块 v0.2.0 · 仅通过公开接口读取配置、模型与事件，不修改数据获取模块的清单或快照。</span>
         <span>来源链接需主动点击才会访问外部网络；平台运行时不发起外部请求。</span>
       </div>`;
   }

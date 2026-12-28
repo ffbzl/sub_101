@@ -40,6 +40,8 @@ const ICONS = {
   circleDot: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/>',
   folder: '<path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2.4h6.5A2.5 2.5 0 0 1 21 9.9v7.6a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5v-10Z"/>',
   fileText: '<path d="M6 2.8h7l5 5V21H6V2.8Z"/><path d="M13 2.8V8h5M9 12h6M9 16h6"/>',
+  bell: '<path d="M18 8.8a6 6 0 0 0-12 0c0 7-2.7 7-2.7 8.7h17.4C20.7 15.8 18 15.8 18 8.8Z"/><path d="M10 21h4"/>',
+  hand: '<path d="M8.5 12V5.2a1.7 1.7 0 0 1 3.4 0V11M11.9 11V3.8a1.7 1.7 0 0 1 3.4 0V11M15.3 11V5.1a1.7 1.7 0 0 1 3.4 0V14a7 7 0 0 1-7 7H11a6 6 0 0 1-4.7-2.3L3.6 16a1.8 1.8 0 0 1 2.8-2.2l2.1 2.2"/>',
   circle: '<circle cx="12" cy="12" r="8.5"/>',
 };
 

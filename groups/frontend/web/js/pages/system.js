@@ -110,7 +110,7 @@ export function openServicesModal(ctx, { onGatewayStopped } = {}) {
       </div>
       <div class="service-list">${processes.map(processCard).join("")}</div>
       <div class="runtime-grid">
-        <div><span>前端网关</span><strong>v${escapeHtml(gateway.version || "0.1.0")} · PID ${escapeHtml(gateway.pid || "—")}</strong></div>
+        <div><span>前端网关</span><strong>v${escapeHtml(gateway.version || "0.2.0")} · PID ${escapeHtml(gateway.pid || "—")}</strong></div>
         <div><span>模型底层 / scikit-learn</span><strong>${escapeHtml(runtime.model_layer_version || "—")} / ${escapeHtml(runtime.sklearn_version || "—")}</strong></div>
         <div><span>数据获取模块</span><strong>${escapeHtml(runtime.data_acquisition_version || "—")}</strong></div>
         <div class="runtime-wide"><span>运行数据目录（仓库外）</span><strong class="mono-small">${escapeHtml(runtime.data_dir || "—")}</strong></div>

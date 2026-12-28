@@ -2,12 +2,13 @@
 
 ## 1. 背景与设计约束
 
-《前端模块设计要求.txt》限定本任务只完成 GUI 前端：从模型模块获取信息，允许用户调用模型模块的某些接口；工单与维修留给其他小组；退出时询问是否同时关闭后台模型模块进程与数据获取模块进程；交付点击即可启动服务的 `.exe`。
+《前端模块设计要求.txt》限定本任务完成 GUI 前端：从模型模块获取信息，允许用户调用模型模块的某些接口；退出时询问是否同时关闭后台模型模块进程与数据获取模块进程；交付点击即可启动服务的 `.exe`。0.1.0 交付模型/数据控制与前端壳；0.2.0 按用户新增要求，在不修改其他小组源码的前提下，通过 `work_order 0.1.0` 的公开 API 整合设备健康、告警与维修工单，未在前端重写业务算法。
 
-现有两个只读模块的真实约束直接决定了本架构：
+现有三个只读模块的真实约束直接决定了本架构：
 
 1. **模型模块 `0.1.1` 只有进程内 `ModelManager`**，没有 HTTP/IPC，且同一进程同一 `storage_dir` 只允许一个存活实例，**没有跨进程写锁**。不能让独立服务与前端各自创建一个 `ModelManager` 写同一目录。
 2. **数据获取模块 `0.1.0` 推荐嵌入模式**：`AcquisitionEngine` 接收任意实现公开 `process(signature, features)` 的 `model_port`，由宿主调度 `tick()`；独立的 `data_acquisition.debug_tool` 进程会自己创建一个 `ModelManager` 独占存储，只暴露 `dev/promote` 和数据接口，**不提供 `readapt/fallback/list_artifacts` 等模型管理 API**，且 `dev/promote` 无鉴权、文档明确要求不能暴露给普通前端。
+3. **工单模块 `0.1.0` 是进程内业务库**：`WorkOrderSystem` 通过公开构造参数接收模型状态源，以进程内锁 + 原子 `store.json` 持久化，同一 `storage_dir` 只允许一个活写者；它不提供 HTTP、会话、CSRF 或全局审计，要求调用方负责这些横切能力。因此由前端网关持有唯一实例，而不是再起一个服务或让多个进程写同一目录。
 
 因此采用“**前端网关 + 两个独立宿主进程**”的组合，而不是让前端网关直接持有模型、也不是调用独立调试服务：
 
@@ -17,9 +18,13 @@
                      ▼
              http://127.0.0.1:8770
               前端网关进程
-              ├─ 静态网页（无构建步骤）
-              ├─ 本机账号 / 会话 / 权限 / 审计
-              ├─ ServiceManager（进程生命周期）
+               ├─ 静态网页（无构建步骤）
+               ├─ 本机账号 / 会话 / 权限 / 审计
+               ├─ WorkOrderSystem（唯一写者，work_order 0.1.0）
+               │      ├─ RpcModelStateSource ──► model_host GET /models
+               │      └─ RpcAcquisitionSource ─► acquisition_host GET /history
+               │            （只读端口，不新建模型/数据写者）
+               ├─ ServiceManager（进程生命周期）
               │      │ 私有回环 RPC + 随机令牌
               │      ├──────────────► model_host 进程
               │      │                  └─ ModelManager（唯一写者）
@@ -38,6 +43,7 @@
 - 模型管理控制（转正、再适应、回退、查询）与数据获取控制分享同一写者，不依赖无鉴权的 `/dev/promote`。
 - 模型模块与数据获取模块在用户视角中是两个可独立启动/关闭的“后台进程”（侧栏“后台服务”与退出对话框逐项呈现）。
 - 没有修改 `groups/model_layer/**` 或 `groups/data_acquisition/**` 的源码、测试、文档或内部存储结构。
+- 没有修改 `groups/work_order/**` 的源码、测试、文档或内部存储结构；工单网关适配层只调用顶层公开 `WorkOrderSystem`、异常、标签与权限函数。
 
 ## 2. 进程与生命周期
 
@@ -46,6 +52,7 @@
 - 仅监听 `127.0.0.1`，默认端口 `8770`；Host 白名单限定回环地址。
 - 启动时写入 `<data_dir>/gateway.json`（pid、url、启动时间）；关闭或正常退出时删除匹配自己 pid 的状态文件。
 - 后台引导线程依次启动 `model`、`acquisition` 宿主；Web 服务可先响应健康检查与登录页，界面显示“启动中”。
+- 构造网关时创建唯一 `WorkOrderSystem(<data_dir>/work_order, model_source=RpcModelStateSource)`；仅当启用后台服务时启动 `frontend-work-order-sync` 线程（约每 1 秒幂等同步数据获取历史）。`FrontendApp.close()` 置停止事件并最多等待线程 3 秒，`__main__` 在退出 `try/finally` 中调用。
 - 子进程使用当前 Python 解释器（`sys.executable`），以 `-X utf8 -m frontend.adapters.model_host|acquisition_host` 隐藏启动；stdout/stderr 追加到 `<data_dir>/logs/<name>_host.log`。
 - **孤儿防护**：每个宿主启动一个父进程监视线程，用 `os.read(sys.stdin.fileno(), 1)` 读取 stdin 管道。网关进程退出（正常或异常）时管道关闭，宿主自行退出。不能使用 `sys.stdin.buffer`（Python 解释器收尾时可能与 daemon 线程的缓冲区锁死锁，产生 finalization fatal error）。
 - **优雅关闭**：`POST /shutdown` 给宿主发私有 RPC；宿主置停止事件、`serve_forever` 退出、关闭 `ModelManager` 并清理。网关关闭时先停 `acquisition` 再停 `model`，使数据层停止后再释放模型写者。
@@ -76,7 +83,7 @@
 
 - 网关启动时为两个宿主各自调用系统回环临时端口并保存；每次重启同一宿主沿用同端口和同启动级令牌，避免数据宿主失联。
 - 令牌只存在网关与子进程环境中，不出现在 API 响应或网页里；子进程环境不继承浏览器 Cookie。
-- 测试/生产数据目录均必须由单一网关管理。`ModelManager` 无跨进程锁，因此不能用两份网关写同一目录；已运行网关端口冲突时，启动器会复用健康实例而不启动第二个。
+- 测试/生产数据目录均必须由单一网关管理。`ModelManager` 与 `WorkOrderSystem` 均无跨进程锁，因此不能用两份网关写同一目录；已运行网关端口冲突时，启动器会复用健康实例而不启动第二个。
 - 宿主的私有 HTTP 实现不是公开集成接口；公开接口只有 `docs/API.md` 的前端 API 与 `LabMonitor.exe`。
 
 ## 3. 身份、会话与权限
@@ -92,18 +99,20 @@
 
 - `SessionStore` 仅存于网关内存；默认有效期 12 小时；网关重启后需重新选择身份（账号仍在）。
 - Cookie 名 `lab_session`，`HttpOnly; SameSite=Strict; Path=/; Max-Age=43200`；网关只在 HTTP 回环上使用，因此不设 `Secure`。
-- 每个会话有独立随机 `csrf`；所有已认证 POST（含退出登录）要求请求头 `X-CSRF-Token` 与 Cookie 会话中的令牌一致，使用常量时间比较。登录/注册为匿名端点，不需要 CSRF。
-- 对浏览器 POST 另外检查 `Origin`（若存在必须为同源回环）；要求 `Content-Type: application/json`（415 否则）；JSON 请求体上限 256 KiB。静态与 API 响应发送 `X-Content-Type-Options`、`X-Frame-Options: DENY`、`Referrer-Policy`、`Permissions-Policy`、`Cross-Origin-Resource-Policy`，HTML 加 CSP。
+- 每个会话有独立随机 `csrf`；所有已认证写请求（`POST`/`PATCH`，以及网关入口支持的 `DELETE`；含退出登录）要求请求头 `X-CSRF-Token` 与 Cookie 会话中的令牌一致，使用常量时间比较。登录/注册为匿名端点，不需要 CSRF。
+- 对浏览器 `POST`/`PATCH`/`DELETE` 另外检查 `Origin`（若存在必须为同源回环）；要求 `Content-Type: application/json`（415 否则）；JSON 请求体上限 256 KiB。静态与 API 响应发送 `X-Content-Type-Options`、`X-Frame-Options: DENY`、`Referrer-Policy`、`Permissions-Policy`、`Cross-Origin-Resource-Policy`，HTML 加 CSP。
 
 ### 3.3 角色权限
 
-`roles.py` 是唯一权限矩阵来源；`FrontendApp.dispatch` 在调用任何路由处理函数前完成认证和权限检查：
+`roles.py` 是原有模型/数据/系统权限的唯一来源；`FrontendApp.dispatch` 在调用这些路由处理函数前完成认证和权限检查：
 
 - 维修人员：只有 `models.read`、`acquisition.read`、`system.read`。请求 `/api/models` 时网关强制传 `status=active` 给模型宿主，再返回；训练中模型详情在网关取回后也会被 403 拒绝，不向维修人员返回任何训练模型字段。
 - 实验室管理员：在维修人员基础上增加训练中模型查看、`models.promote/readapt/fallback`、`acquisition.control`、`system.manage`；不能读 `audit`，不能调用 `system.shutdown`。
 - 系统管理员：全部权限，包括审计读取与停止整个平台。
 
-退出时选择关闭后台进程是身份会话终结动作，允许任何已登录角色在退出对话框里选择；启动/停止宿主的常规接口仍只对 `system.manage` 开放。所有控制动作（模型、数据、系统）与失败的控制动作尝试均写入 `audit.jsonl`（登录/注册/退出也记录）。
+工单权限是独立的第二套命名（`state.read`、`alerts.acknowledge`、`work_orders.claim` 等），不加入 `roles.py` 的模型/数据/系统权限集合，而是由 `work_order.permissions_for_role` 维护，经 `/api/work-orders/meta` 下发给页面；`WorkOrderAPI` 在每条路由内用 `role_has_permission` 检查，并继续把已认证用户的 `to_actor()` 传给模块做对象级校验。三类角色均可只读查看工单域；系统管理员/实验室管理员可处置告警、建单派工、验收退回取消与维护名册；维修人员可自领、受理、完成报工，但须是名册中启用的维修人员且通常为当前责任人。
+
+退出时选择关闭后台进程是身份会话终结动作，允许任何已登录角色在退出对话框里选择；启动/停止宿主的常规接口仍只对 `system.manage` 开放。所有控制动作（模型、数据、系统）与失败的控制动作尝试均写入 `audit.jsonl`（登录/注册/退出也记录）；工单域的写入审计见 5.4。
 
 ## 4. 数据流与前端渲染
 
@@ -125,18 +134,55 @@
 
 - 所有数据获取服务都在本机回环，无外网请求（来源链接仅在用户主动点击后由浏览器打开）。
 - 总览/数据接入/监测分析页面以 1.5–4 秒间隔轮询本机 API；页面隐藏（`document.hidden`）或模态层打开时跳过，避免干扰输入。模型管理约 5 秒轮询。
+- 工单页面以约 4.5 秒轮询当前标签页；标签页隐藏、存在模态层、或筛选输入框聚焦时跳过，写操作成功后立即刷新当前页。顶栏通知则独立约每 6 秒读取 `notifications?limit=1` 以更新未读数；点击铃铛打开通知列表，单条/全部已读会立即刷新徽标与列表。
 - 页面间通过 `lab:services-changed`（服务管理模态执行动作后）和 `lab:services-updated`（侧栏全局轮询后）同步服务状态；总览收到更新即可刷新状态条，无需等待下一轮数据轮询。
 - 退出登录与平台关闭时，前端会取消页面轮询、关闭所有模态层并释放对象引用/事件监听，避免旧页面继续写已切换的视图。
 
 ### 4.4 无构建前端
 
 - 纯静态 `index.html` + `styles.css` + ES Modules，无 npm 运行时依赖、无 CDN、无外部字体/图表库；适合本机离线。
-- `app.js`：会话、路由、侧栏、全局服务轮询、退出对话框、停止页；`pages/*.js` 五个工作区与后台服务模态；`charts.js` 用内联 SVG 生成折线图、直方图、环图；`ui.js` 负责安全的文本转义、模态与 toast、事件表和后端状态；`utils.js` 为纯函数（有 Node 单测）。
+- `app.js`：会话、路由、侧栏、全局服务轮询、站内通知轮询与铃铛、退出对话框、停止页；`pages/*.js` 六个工作区（含 `workorders.js` 的五个标签页与通知弹窗）与后台服务模态；`charts.js` 用内联 SVG 生成折线图、直方图、环图；`ui.js` 负责安全的文本转义、模态与 toast、事件表和后端状态；`utils.js` 为纯函数（有 Node 单测）。
+- `workorders.js` 的文案优先使用 `/api/work-orders/meta` 的标签，加载失败时使用本地兜底标签；状态机按钮按服务返回状态、当前用户角色、模块权限与责任人显示，后端仍会再次校验。动态备件行由 `actionDialog` 的 `onReady` 钩子创建；所有服务返回字符串经 `escapeHtml`/DOM `textContent` 渲染。
 - 图表用 SVG `<title>` 提供原生悬停提示；阈值画成逐点折线以反映不同版本的阈值变化，不会用单一水平线掩盖版本差异。
 - 所有用户输入（姓名、签名、错误消息等）在放入 `innerHTML` 前经 `escapeHtml`，操作按钮用 `textContent`；事件通过委托绑定，无内联事件处理器。
 - CSP：`default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`。`unsafe-inline` 仅用于样式属性/动态布局与骨架，不用于脚本。
 
-## 5. 退出登录顺序（防竞态）
+## 5. 工单与维修模块接入
+
+### 5.1 单写者与公开调用面
+
+- `FrontendApp.__init__` 构造唯一 `WorkOrderSystem(self.data_dir / "work_order", model_source=RpcModelStateSource(self.services))`，网关是 `store.json` 的唯一写者；模块的方法自带进程内锁与原子落盘，网关不再加第二份工单业务状态。`WorkOrderSystem` 没有需要释放的连接，`FrontendApp.close()` 只需停止同步线程。
+- `work_order_api.py` 是适配层：在 `ensure_backend_paths()` 后导入 `work_order` 顶层公开导出，使用 `WorkOrderSystem`、公开 DTO 与 `WorkOrderError` 子类、标签、`permissions_for_role`/`role_has_permission`、`AcquisitionSourceError`。不读取 `store.json`，不访问模块私有成员，不修改 `groups/work_order/**`。
+- 不使用独立工单 HTTP 服务，也不新增任何 TCP 监听；浏览器只能通过已鉴权的 `/api/work-orders/**` 访问。
+
+### 5.2 模型状态只读适配
+
+- `RpcModelStateSource` 只实现 `list_model_states()`：调用现有 `ServiceManager.call_host("model", "GET", "/models")`。`WorkOrderSystem` 从公开响应 `{"models":[...]}` 归一化模型状态；不创建第二个 `ModelManager`，也不直接解析模型文件。
+- 模型 `training` 设备在工单状态中 `health.available=false`；维修人员看不到纯训练中签名。模型版本变化后，旧健康分标为 stale（`model_version_changed`），收到新版本预测后才恢复当前健康分。
+- 模型宿主离线时，`/api/work-orders/state` 与 `/devices/{signature}` 返回 503 `model_state_unavailable`，不伪造旧分；告警、工单、团队、通知与统计使用本地数据，仍可读取和操作。
+
+### 5.3 数据获取历史同步
+
+- `RpcAcquisitionSource.history(limit=200)` 调用现有 `ServiceManager.call_host("acquisition", "GET", "/history", params={"limit": limit})`，返回公开事件列表。网关是同步的调用方，不构造第二个 `AcquisitionEngine`。
+- `start_services=True` 时，`frontend-work-order-sync` 后台线程约每 1 秒调用 `WorkOrderAPI.sync_from_acquisition()`，委托给 `WorkOrderSystem.sync_from_acquisition(source, limit=200)`；同一历史重复读取由模块去重键判定为 duplicate，不重复累计健康/告警。
+- `AcquisitionSourceError`（数据获取宿主暂不可用）在后台和读前即时同步中被静默跳过；其他同步异常最多每约 10 秒记一次日志，线程继续运行。模型宿主不可用不会阻止同步数据历史；`state` 类读取随后按 5.2 明确失败。
+- 后台线程停止事件由 `FrontendApp.close()` 设置，最多等待 3 秒。`--no-services` 验收模式不启动后台线程，但 API 在读取前仍会尝试即时同步。
+- 只摄入 `ok=true` 的真正 `prediction`；训练接收与模型调用失败被忽略。数据获取宿主历史上限 200，若事件在两次同步之间滚出窗口则无法追回（已知限制）；工单持久化状态不受宿主重启影响。
+
+### 5.4 路由、权限、审计与错误
+
+- `FrontendApp.dispatch` 对精确路由未命中的 `/api/work-orders` 或 `/api/work-orders/...` 使用统一的已认证入口；Host、Origin、JSON、CSRF（POST/PATCH/DELETE）检查先于工单处理。`WorkOrderAPI.handle` 再按上表做角色/模块权限检查，并将当前用户 `to_actor()` 传给模块，绝不接受客户端提交的角色或 actor。
+- `/meta` 与 `/policy` 只需登录；其余路由按 `alerts.*`、`work_orders.*`、`technicians.manage`、`state.read`、`statistics.read`、`notifications.read` 等模块权限检查。对象归属、责任人、状态机由 `WorkOrderSystem` 再校验；例如维修人员只能受理/完成本人负责的工单。
+- 业务异常以 `error.code` 映射 HTTP 400/403/404/409/503/500，保留模块原始 `message`。写操作无论成功或 `WorkOrderError`/`GatewayError` 失败都追加到 `audit.jsonl`，并记录 `target`/`code` 或字段摘要；读操作不写全局审计。
+- 站内通知由模块按管理员/维修人员受众生成；网关只做当前用户过滤和已读标记，不可见通知按 404 处理。
+
+### 5.5 页面与交互
+
+- `web/js/pages/workorders.js` 提供“设备健康”“告警中心”“维修工单”“维修团队”“维修统计”五个标签页；`app.js` 将其挂到 `#/workorders`，并在顶栏维护通知铃铛与未读徽标。
+- 页面主要无状态地呈现 DTO：筛选条件触发对应列表查询；操作对话框只收集业务输入，提交后重新拉取；按钮可用性结合状态、模块权限与当前责任人。动态备件行、名册联动等通过 `ui.js` 的 `actionDialog.onReady` 扩展点挂载。
+- 当前标签页约每 4.5 秒刷新（隐藏、模态打开、输入聚焦时跳过）；通知与可见未读数约每 6 秒轮询，写操作后立即触发刷新。退出/切换身份会释放页面定时器与事件监听。
+
+## 6. 退出登录顺序（防竞态）
 
 退出登录请求在网关内的顺序：
 
@@ -147,7 +193,7 @@
 
 此顺序使退出期间仍在进行的页面轮询在会话撤销前都得到正常响应，不会提前触发 401 并抢先重绘认证页导致对话框残留。前端另设 `loggingOut` 守卫忽略该窗口内的并发 401，并在所有身份切换/平台停止路径调用 `closeAllModals()` 作为兜底。
 
-## 6. 运行时持久化
+## 7. 运行时持久化
 
 默认数据目录 `%LOCALAPPDATA%\LabMonitorData\frontend`（非 Windows 为 `$XDG_STATE_HOME` 或 `~/.local/state/LabMonitorData/frontend`）：
 
@@ -161,15 +207,17 @@ frontend/
 │  ├─ frontend.log            # 网关滚动日志
 │  ├─ model_host.log
 │  └─ acquisition_host.log
-└─ model_store/               # 模型层公开 storage_dir，由模型层自行管理
-   ├─ registry.json
-   ├─ artifacts/
-   └─ training/
+├─ model_store/               # 模型层公开 storage_dir，由模型层自行管理
+│  ├─ registry.json
+│  ├─ artifacts/
+│  └─ training/
+└─ work_order/                # 工单模块公开 storage_dir
+   └─ store.json              # 由网关内 WorkOrderSystem 唯一写入
 ```
 
-前端不解析 `registry.json` / 成果文件；`model_store` 的读写只发生在模型宿主内的 `ModelManager`。数据获取事件历史只在宿主内存（最多 200 条），重启后清空；模型训练缓冲/激活成果、身份、审计在磁盘保留。
+前端不解析 `registry.json` / 成果文件；`model_store` 的读写只发生在模型宿主内的 `ModelManager`。前端网关也不解析 `store.json`；其结构、schema 和原子写入由 `WorkOrderSystem` 管理，损坏时模块报 `CorruptStoreError` 而不是覆盖。数据获取事件历史只在宿主内存（最多 200 条），重启后清空；模型训练缓冲/激活成果、身份、审计与工单状态在磁盘保留。
 
-## 7. 启动器
+## 8. 启动器
 
 - 根目录 `LabMonitor.exe` 由 `launcher/LabMonitorLauncher.cs` 编译（.NET Framework `csc.exe`，11264 字节，`winexe`，无控制台窗口）。
 - 不是 Electron 或 PyInstaller 全量打包：本机已经具备正确模型依赖，轻量启动器能找到它并在服务已存在时快速复用，更适合该项目“开发联调 + 演示”的阶段。
@@ -177,8 +225,8 @@ frontend/
 - 通过 `cmd.exe /d /s /c` 隐藏启动 Python 并将 stdout/stderr 重定向到 `gateway_boot.log`；等待 `127.0.0.1:<port>/api/health` 返回本平台标识后，用系统默认关联打开 URL。
 - 失败时弹出 Windows 错误对话框并附启动日志尾部；不会在没有服务时打开空白页。根目录 exe 的 SHA-256 可由 `Get-FileHash` 复算。
 
-## 8. 扩展点
+## 9. 扩展点
 
-- 后续“工单与维修”等小组成品可作为独立页面加入 `web/js/pages/` 与 `app.js` 的 `ROUTES` 导航；本组不预先创建工单页、告警数据模型或伪造接口。
+- 工单与维修已通过 `work_order 0.1.0` 公开契约接入；设备台账、独立维保计划、备件库存/成本与报表审批等仍不在本组范围，不伪造数据。未来其他小组若提供独立 DTO/API，可按同样方式在网关新增只读适配与工作区，避免重复捕获其他模块内部状态。
 - 若其他小组需要读取本平台状态，应以 `docs/API.md` 为起点协商；模型/数据获取小组若提供跨进程原生服务，可替换 `service_manager.py` 的内部宿主适配，而保持网关 API 与页面不变。
 - 模型层若未来提供新的公开查询（例如训练指标），在模型宿主对应私有 RPC 前端控制器中加白名单端点，再在 `FrontendApp` 做角色映射；不得从 `registry.json`/`.joblib` 内部布局读取。

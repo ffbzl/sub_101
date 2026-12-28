@@ -12,12 +12,13 @@ REPO_ROOT = PACKAGE_DIR.parents[3]
 WEB_ROOT = GROUP_ROOT / "web"
 MODEL_LAYER_SRC = REPO_ROOT / "groups" / "model_layer" / "src"
 DATA_ACQUISITION_SRC = REPO_ROOT / "groups" / "data_acquisition" / "src"
+WORK_ORDER_SRC = REPO_ROOT / "groups" / "work_order" / "src"
 
 
 def ensure_backend_paths() -> None:
     """Make the read-only sibling packages importable for child host processes."""
 
-    for candidate in (MODEL_LAYER_SRC, DATA_ACQUISITION_SRC):
+    for candidate in (MODEL_LAYER_SRC, DATA_ACQUISITION_SRC, WORK_ORDER_SRC):
         text = str(candidate)
         if candidate.is_dir() and text not in sys.path:
             sys.path.insert(0, text)

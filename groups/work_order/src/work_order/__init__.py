@@ -1,0 +1,162 @@
+"""工单与维修模块（work_order）.
+
+实验室设备异常监测平台的上层业务模块：从模型模块读取当前状态，计算健康度
+与告警分级，管理告警、维修工单、维修记录/备件更换、维修人员名册与站内通知。
+不实现前端页面、登录鉴权、模型训练、数据采集或设备台账。
+"""
+
+from __future__ import annotations
+
+from .entities import (
+    ACTIVE_ALERT_STATUSES,
+    ACTIVE_WORK_ORDER_STATUSES,
+    ADMIN_ROLES,
+    ALERT_STATUS_LABELS,
+    AlertGrade,
+    AlertStatus,
+    Actor,
+    GRADE_LABELS,
+    GRADE_ORDER,
+    GRADE_RANK,
+    HEALTH_BAND_LABELS,
+    HEALTH_BAND_ORDER,
+    PRIORITY_LABELS,
+    PRIORITY_ORDER,
+    REPAIR_RECORD_KIND_LABELS,
+    REPAIR_RECORD_KINDS,
+    ROLE_CODES,
+    ROLE_LABELS,
+    ROLE_MAINTENANCE,
+    ROLE_SYSTEM_ADMIN,
+    ROLE_LAB_ADMIN,
+    WORK_ORDER_STATUS_LABELS,
+    WORK_ORDER_STATUS_ORDER,
+    HealthBand,
+    RepairRecordKind,
+    WorkOrderPriority,
+    WorkOrderStatus,
+)
+from .errors import (
+    AcquisitionSourceError,
+    AlertNotFoundError,
+    ConflictError,
+    CorruptStoreError,
+    DeviceNotFoundError,
+    InvalidActorError,
+    InvalidRequestError,
+    InvalidStateTransitionError,
+    ModelStateUnavailableError,
+    NotFoundError,
+    NotificationNotFoundError,
+    PermissionDeniedError,
+    StorageError,
+    TechnicianExistsError,
+    TechnicianNotFoundError,
+    TechnicianUnavailableError,
+    WorkOrderError,
+    WorkOrderNotFoundError,
+)
+from .model_state import (
+    MODEL_STATE_LABELS,
+    ModelLayerStateSource,
+    ModelStateSource,
+    normalize_model_state,
+)
+from .permissions import (
+    ALL_PERMISSIONS,
+    ROLE_PERMISSIONS,
+    permissions_for_role,
+    role_has_permission,
+)
+from .policy import (
+    AlertPolicy,
+    DEFAULT_POLICY,
+    HealthPolicy,
+    MaintenancePolicy,
+    SlaPolicy,
+    compute_health_score,
+    excess_ratio,
+    grade_observation,
+    health_band_for,
+    observation_severity,
+)
+from .service import STORE_FILENAME, STORE_SCHEMA_VERSION, WorkOrderSystem, default_storage_dir
+
+__version__ = "0.1.0"
+
+__all__ = [
+    "__version__",
+    # service and storage
+    "WorkOrderSystem",
+    "default_storage_dir",
+    "STORE_FILENAME",
+    "STORE_SCHEMA_VERSION",
+    # actors, roles and permissions
+    "Actor",
+    "ROLE_CODES",
+    "ROLE_LABELS",
+    "ROLE_SYSTEM_ADMIN",
+    "ROLE_LAB_ADMIN",
+    "ROLE_MAINTENANCE",
+    "ADMIN_ROLES",
+    "ALL_PERMISSIONS",
+    "ROLE_PERMISSIONS",
+    "permissions_for_role",
+    "role_has_permission",
+    # enums and labels
+    "AlertGrade",
+    "AlertStatus",
+    "WorkOrderPriority",
+    "WorkOrderStatus",
+    "HealthBand",
+    "RepairRecordKind",
+    "ACTIVE_ALERT_STATUSES",
+    "ACTIVE_WORK_ORDER_STATUSES",
+    "GRADE_LABELS",
+    "GRADE_ORDER",
+    "GRADE_RANK",
+    "ALERT_STATUS_LABELS",
+    "PRIORITY_LABELS",
+    "PRIORITY_ORDER",
+    "WORK_ORDER_STATUS_LABELS",
+    "WORK_ORDER_STATUS_ORDER",
+    "HEALTH_BAND_LABELS",
+    "HEALTH_BAND_ORDER",
+    "REPAIR_RECORD_KIND_LABELS",
+    "REPAIR_RECORD_KINDS",
+    # policy
+    "MaintenancePolicy",
+    "HealthPolicy",
+    "AlertPolicy",
+    "SlaPolicy",
+    "DEFAULT_POLICY",
+    "excess_ratio",
+    "observation_severity",
+    "grade_observation",
+    "compute_health_score",
+    "health_band_for",
+    # model state adapter
+    "ModelStateSource",
+    "ModelLayerStateSource",
+    "normalize_model_state",
+    "MODEL_STATE_LABELS",
+    # errors
+    "WorkOrderError",
+    "InvalidRequestError",
+    "InvalidActorError",
+    "PermissionDeniedError",
+    "NotFoundError",
+    "AlertNotFoundError",
+    "WorkOrderNotFoundError",
+    "TechnicianNotFoundError",
+    "NotificationNotFoundError",
+    "DeviceNotFoundError",
+    "ConflictError",
+    "InvalidStateTransitionError",
+    "TechnicianExistsError",
+    "TechnicianUnavailableError",
+    "ModelStateUnavailableError",
+    "AcquisitionSourceError",
+    "StorageError",
+    "CorruptStoreError",
+]

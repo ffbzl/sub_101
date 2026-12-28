@@ -11,6 +11,7 @@ from urllib.parse import quote
 GROUP_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(GROUP_ROOT / "src"))
 
+from frontend import __version__ as FRONTEND_VERSION
 from tests.support import (
     Client,
     GatewayProcess,
@@ -53,7 +54,7 @@ class FrontendEndToEndTests(unittest.TestCase):
         self.assertEqual(system["runtime"]["model_layer_version"], "0.1.1")
         self.assertEqual(system["runtime"]["data_acquisition_version"], "0.1.0")
         self.assertEqual(system["runtime"]["sklearn_version"], "1.9.1")
-        self.assertEqual(system["gateway"]["version"], "0.1.0")
+        self.assertEqual(system["gateway"]["version"], FRONTEND_VERSION)
 
         # 1) data acquisition -> training model ---------------------------------
         changed = admin.ok("POST", "/api/acquisition/interval", {"seconds": 0.05}, csrf=True)

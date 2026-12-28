@@ -144,7 +144,7 @@ export async function mountAcquisition(container, ctx) {
               <li><span>${icon("info", { size: 15 })}</span><p><strong>训练接收 ≠ 正常判定。</strong>训练期只累积样本；模型转正后才返回 <code>PredictionBatch</code>。</p></li>
               <li><span>${icon("zap", { size: 15 })}</span><p><strong>异常候选 ≠ 模型判异。</strong>注入的是候选输入，是否判异仍以模型原始 <code>is_anomaly</code> 为准。</p></li>
               <li><span>${icon("layers", { size: 15 })}</span><p><strong>来源可追溯。</strong>有源异常窗时使用源标注异常窗；液压配置没有源异常窗，使用明确的合成特征扰动。</p></li>
-              <li><span>${icon("shield", { size: 15 })}</span><p><strong>边界清晰。</strong>健康度、告警等级与工单流程不属于前端模块，此处不计算。</p></li>
+              <li><span>${icon("shield", { size: 15 })}</span><p><strong>边界清晰。</strong>本页只展示模型原始结果；健康度、告警分级与维修工单由“工单与维修”工作区基于这些结果另行计算与管理。</p></li>
             </ul>
           </section>
         </aside>

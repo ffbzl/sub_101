@@ -7,7 +7,8 @@
   "scripts": {
     "test": "node --test utils.test.mjs",
     "test:unit": "node --test utils.test.mjs",
-    "test:e2e": "node e2e.mjs"
+    "test:e2e": "node e2e.mjs",
+    "test:workorders": "node workorders_e2e.mjs"
   },
   "devDependencies": {
     "playwright-core": "1.66.1"

@@ -183,7 +183,7 @@ function fullShellHtml(panelHtml) {
   return `<div class="auth-shell">
     ${storyHtml()}
     <main class="auth-panel">
-      <div class="auth-panel-top"><span><i></i>本地服务 · 127.0.0.1</span><span>v0.1.0</span></div>
+      <div class="auth-panel-top"><span><i></i>本地服务 · 127.0.0.1</span><span>v0.2.0</span></div>
       <div class="auth-panel-inner">
         ${panelHtml}
         <p class="auth-footnote">${icon("info", { size: 13 })} 身份信息仅保存在这台电脑，不发送到外部服务。</p>

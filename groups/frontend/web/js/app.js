@@ -8,6 +8,7 @@ import { mountModels } from "./pages/models.js";
 import { mountAcquisition } from "./pages/acquisition.js";
 import { mountAnalytics } from "./pages/analytics.js";
 import { mountDatasets } from "./pages/datasets.js";
+import { mountWorkOrders, openNotificationsModal } from "./pages/workorders.js";
 import { openServicesModal } from "./pages/system.js";
 
 const ROUTES = {
@@ -15,9 +16,10 @@ const ROUTES = {
   models: { title: "模型管理", label: "模型管理", icon: "chip", mount: mountModels },
   acquisition: { title: "数据接入", label: "数据接入", icon: "plug", mount: mountAcquisition },
   analytics: { title: "监测分析", label: "监测分析", icon: "activity", mount: mountAnalytics },
+  workorders: { title: "工单与维修", label: "工单与维修", icon: "wrench", mount: mountWorkOrders },
   datasets: { title: "数据集与来源", label: "数据集与来源", icon: "layers", mount: mountDatasets },
 };
-const NAV_ORDER = ["overview", "models", "acquisition", "analytics", "datasets"];
+const NAV_ORDER = ["overview", "models", "acquisition", "analytics", "workorders", "datasets"];
 
 const root = document.getElementById("root");
 const state = {
@@ -28,14 +30,17 @@ const state = {
   runtime: null,
   gateway: null,
   serviceError: null,
+  unreadNotifications: 0,
   route: null,
   cleanup: null,
   refreshHandler: null,
   serviceTimer: null,
+  notificationsTimer: null,
   clockTimer: null,
 };
 let routeEpoch = 0;
 let servicePollInFlight = false;
+let notificationPollInFlight = false;
 let loggingOut = false;
 let shellEl = null;
 let pageRoot = null;
@@ -50,8 +55,10 @@ function parseRoute() {
 
 function stopTimers() {
   if (state.serviceTimer) clearInterval(state.serviceTimer);
+  if (state.notificationsTimer) clearInterval(state.notificationsTimer);
   if (state.clockTimer) clearInterval(state.clockTimer);
   state.serviceTimer = null;
+  state.notificationsTimer = null;
   state.clockTimer = null;
 }
 
@@ -120,6 +127,36 @@ function updateClock() {
   if (el) el.textContent = todayLabel();
 }
 
+function updateNotificationsBadge() {
+  const badge = document.getElementById("notification-badge");
+  if (!badge) return;
+  const count = Number(state.unreadNotifications) || 0;
+  badge.hidden = count <= 0;
+  badge.textContent = count > 99 ? "99+" : String(count);
+  const button = badge.closest(".notification-button");
+  if (button) {
+    button.setAttribute(
+      "aria-label",
+      count > 0 ? `站内通知，${count} 条未读` : "站内通知",
+    );
+  }
+}
+
+async function pollNotifications() {
+  if (!state.user || notificationPollInFlight) return;
+  notificationPollInFlight = true;
+  try {
+    const response = await api("/api/work-orders/notifications?limit=1");
+    if (!state.user) return;
+    state.unreadNotifications = Number(response.unread_count) || 0;
+    updateNotificationsBadge();
+  } catch {
+    // Notification polling must not disturb the active workspace.
+  } finally {
+    notificationPollInFlight = false;
+  }
+}
+
 function buildShell() {
   const user = state.user;
   const navHtml = NAV_ORDER.map((key, index) => {
@@ -161,6 +198,10 @@ function buildShell() {
         </div>
         <div class="topbar-right">
           <span class="topbar-date" id="topbar-date"></span>
+          <button type="button" class="icon-button notification-button" data-shell-action="notifications" aria-label="站内通知" title="站内通知">
+            ${icon("bell", { size: 18 })}
+            <span class="notification-badge" id="notification-badge" hidden>0</span>
+          </button>
           <button type="button" class="btn btn-ghost btn-sm topbar-refresh" data-shell-action="refresh">${icon("refresh", { size: 15 })}刷新</button>
         </div>
       </header>
@@ -171,6 +212,7 @@ function buildShell() {
   pageRoot = root.querySelector("#page-root");
   updateClock();
   updateServiceMini();
+  updateNotificationsBadge();
 }
 
 function setActiveRoute(route) {
@@ -346,6 +388,8 @@ function showGatewayStopped() {
   state.user = null;
   state.permissions = new Set();
   state.csrf = null;
+  state.unreadNotifications = 0;
+  notificationPollInFlight = false;
   setCsrfToken(null);
   history.replaceState(null, "", location.pathname);
   document.getElementById("toast-root")?.replaceChildren();
@@ -387,7 +431,9 @@ function showAuth({ message = null } = {}) {
   state.runtime = null;
   state.gateway = null;
   state.serviceError = null;
+  state.unreadNotifications = 0;
   servicePollInFlight = false;
+  notificationPollInFlight = false;
   loggingOut = false;
   shellEl = null;
   pageRoot = null;
@@ -411,9 +457,13 @@ function enterApp() {
   bindShell();
   if (!location.hash || !ROUTES[parseRoute()]) history.replaceState(null, "", "#/overview");
   pollServices();
+  pollNotifications();
   state.serviceTimer = setInterval(() => {
     if (!document.hidden) pollServices();
   }, 3000);
+  state.notificationsTimer = setInterval(() => {
+    if (!document.hidden) pollNotifications();
+  }, 6000);
   state.clockTimer = setInterval(updateClock, 30000);
   renderRoute();
 }
@@ -427,6 +477,7 @@ function bindShell() {
       if (action === "toggle-nav") shellEl.classList.toggle("nav-open");
       else if (action === "close-nav") closeMobileNav();
       else if (action === "open-services") baseCtx.openServicesModal();
+      else if (action === "notifications") baseCtx.openNotificationsModal();
       else if (action === "logout") openLogoutDialog();
       else if (action === "refresh") await refreshCurrentPage(actionEl);
       return;
@@ -449,7 +500,10 @@ const baseCtx = {
   can,
   getServices: () => state.services,
   refreshServices: pollServices,
+  refreshNotifications: pollNotifications,
   openServicesModal: () => openServicesModal(baseCtx, { onGatewayStopped: showGatewayStopped }),
+  openNotificationsModal: () =>
+    openNotificationsModal(baseCtx, { onChanged: pollNotifications }),
   onGatewayStopped: showGatewayStopped,
   // Per-page methods are attached on the prototype-derived context in renderRoute.
   setRefresh() {},
