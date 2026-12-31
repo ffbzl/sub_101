@@ -1,4 +1,4 @@
-// Real Chrome E2E for the model_layer 0.1.1 feature increment.
+// Real Chrome E2E for the model_layer 0.2.0 model-level training anomaly report.
 // Requires a fresh runtime and a running gateway (runner starts one).
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -90,7 +90,7 @@ try {
   });
 
   let signature = "";
-  await step("start a stream and declare a training anomaly through the UI", async () => {
+  await step("start a stream and report a training anomaly through the UI", async () => {
     await page.locator("[data-route-link='acquisition']").click();
     await page.waitForSelector("#profile-select option[value='lab_circulation_loop_skab']", { state: "attached" });
     await page.locator("#interval-input").fill("0.05");
@@ -106,30 +106,34 @@ try {
     await page.locator("#acq-recent [data-model-feedback='training_error']").first().click();
     await page.waitForSelector(".modal-overlay");
     const dialogText = await page.locator(".modal-overlay .modal-body").innerText();
-    assert.match(dialogText, /训练异常标签/);
+    assert.match(dialogText, /不选择、不标记任何具体异常样本/);
+    assert.match(dialogText, /训练例中有异常值/);
     assert.match(dialogText, /不会暂停或重置 24 小时自动转正期限/);
     await page.locator(".modal-overlay .modal-footer .btn-primary").click();
     await noOverlay();
-    await waitToast("已标记训练异常");
+    await waitToast("已报告训练期异常");
     const declared = await waitForModel(
       signature,
-      (payload) => payload.model.training_anomaly_count === 1,
-      "manual training anomaly was not persisted",
+      (payload) =>
+        payload.model.dataset_has_anomalies === true
+        && payload.model.fit_mode === "contains_anomalies",
+      "model-level training anomaly report was not persisted",
     );
     assert.equal(declared.model.dataset_has_anomalies, true);
     assert.equal(declared.model.status, "training");
   });
 
-  await step("model detail shows the 24h deadline and manual anomaly tags", async () => {
+  await step("model detail shows the 24h deadline and model-level anomaly report", async () => {
     await page.locator("[data-route-link='models']").click();
     await page.waitForSelector("#model-detail .detail-title-block");
     await page.waitForFunction(() => document.querySelector("#model-detail")?.textContent.includes("训练中"));
     const detailText = await page.locator("#model-detail").innerText();
-    assert.match(detailText, /含手动异常标签/);
+    assert.match(detailText, /训练期已报告异常/);
     assert.match(detailText, /24 小时自动转正/);
     assert.match(detailText, /自动转正期限/);
     assert.match(detailText, /约剩余/);
-    assert.match(await page.locator(".model-info-grid").innerText(), /训练异常标签 1 条/);
+    assert.match(await page.locator(".model-info-grid").innerText(), /训练期异常报告：已报告/);
+    assert.match(await page.locator(".model-info-grid").innerText(), /训练例中有异常值/);
     const current = await modelInfo(signature);
     assert.ok(current.model.auto_promote_at);
     assert.ok(current.model.auto_promote_remaining_seconds > 0);
@@ -148,10 +152,12 @@ try {
       (payload) => payload.model.status === "active" && payload.model.active_version === 1,
       "manual promotion did not create v1",
     );
-    assert.equal(current.model.training_anomaly_count, 1);
+    assert.equal(current.model.training_anomaly_count, 0);
     assert.equal(current.model.dataset_has_anomalies, true);
+    assert.equal(current.model.fit_mode, "contains_anomalies");
     assert.equal(current.model.promotion_mode, "manual");
-    assert.equal(current.artifacts[0].training_anomaly_count, 1);
+    assert.equal(current.artifacts[0].training_anomaly_count, 0);
+    assert.equal(current.artifacts[0].fit_mode, "contains_anomalies");
   });
 
   await step("report a false positive via the prediction feedback button", async () => {
@@ -203,7 +209,7 @@ try {
     await page.waitForSelector("#model-detail .detail-title-block");
     await page.waitForFunction(() => document.querySelector("#model-detail .detail-tags")?.textContent.includes("反馈 2"));
     const detailText = await page.locator("#model-detail").innerText();
-    assert.match(detailText, /含手动异常标签/);
+    assert.match(detailText, /训练期已报告异常/);
     assert.match(detailText, /反馈 2/);
     assert.match(detailText, /当前成果反馈 2 条/);
     assert.match(await page.locator(".artifact-table").innerText(), /反馈 2/);

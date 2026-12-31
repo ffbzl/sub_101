@@ -1,5 +1,15 @@
 # 变更记录
 
+## 随机异常生成脚本与注入分支修订 — 2026-12-31（API/包版本保持 0.1.0）
+
+按用户要求调整“立刻注入一次异常数据”的数据来源，并把它与前端行为对齐：
+
+- **有标注 → 选取一条已标注异常**：`AcquisitionEngine.inject_anomaly` 在 `PreparedProfile.anomaly_samples` 非空时只从完整源标注异常窗中随机选 **1 条**（`provenance=source_anomaly`、`source_label=1`）。新增只读属性 `PreparedProfile.has_annotations` 区分数据集是否有已知 `0/1` 标注；有标注但不存在完整异常窗时显式抛 `SamplingPoolEmptyError`，不再静默合成。
+- **无标注 → 随机生成脚本生成一份异常数据**：新增 `src/data_acquisition/random_anomaly.py`（公开函数 `generate_random_anomaly`、常量 `RANDOM_GENERATED_ANOMALY_PROVENANCE="random_generated_anomaly"`）与独立脚本 `scripts/generate_random_anomaly.py`。脚本输出一份 JSON（`features`、来源窗口、`seed/sigma`、`source_label=null`、`pool=anomaly`），默认自动选择无标注的液压 profile，固定 `--seed` 可复现；对有标注 profile 默认拒绝生成。引擎的液压分支改为调用同一生成器，事件 `provenance` 由 `synthetic_feature_shift` 更名为 `random_generated_anomaly`，状态 `anomaly_injection_source` 同步；`PreparedProfile.summary()` 增补 `has_annotations/random_anomaly_available`。
+- **文档与清单**：README、INTEGRATION、DEBUG_TOOL、DATASET_SOURCES、SELF_AUDIT 与 ASSET_MANIFEST 同步；`manifest.json` 的液压 `provenance_summary` 与构建脚本保持一致（不改变粗快照文件与 SHA-256、窗口计数或目录修订 `2026-12-28`）。
+- **兼容性**：公开 `data_acquisition.__version__` 保持 `0.1.0`（前端/工单集成测试精确断言该版本）；新增公开函数/常量/属性为向后兼容增量。事件 `provenance` 为新值，前端 `utils.js` 已同步中文标签并保留旧值显示兼容。
+- **测试**：新增 `tests/test_random_anomaly.py` 5 项（标注判定、生成确定性与边界、脚本 CLI/可复现/拒绝有标注 profile），更新引擎与真实模型接线断言；全量 **53 tests passed**（约 22.6 秒）。
+
 ## 数据集目录修订 — 2026-12-28（API/包版本保持 0.1.0）
 
 按项目变更核对后，为数据读取/数据获取示例扩充 **两台真实物理设备**（均为实验室设备）：

@@ -2,11 +2,11 @@
 
 ## 1. 背景与设计约束
 
-《前端模块设计要求.txt》限定本任务完成 GUI 前端：从模型模块获取信息，允许用户调用模型模块的某些接口；退出时询问是否同时关闭后台模型模块进程与数据获取模块进程；交付点击即可启动服务的 `.exe`。0.1.0 交付模型/数据控制与前端壳；0.2.0 按用户新增要求，在不修改其他小组源码的前提下，通过 `work_order 0.1.0` 的公开 API 整合设备健康、告警与维修工单，未在前端重写业务算法；0.3.0 按模型层 2026-12-28 功能增量接入自动转正、训练异常与反馈微调，并适配数据获取目录扩充。
+《前端模块设计要求.txt》限定本任务完成 GUI 前端：从模型模块获取信息，允许用户调用模型模块的某些接口；退出时询问是否同时关闭后台模型模块进程与数据获取模块进程；交付点击即可启动服务的 `.exe`。0.1.0 交付模型/数据控制与前端壳；0.2.0 按用户新增要求，在不修改其他小组源码的前提下，通过 `work_order 0.1.0` 的公开 API 整合设备健康、告警与维修工单，未在前端重写业务算法；0.3.0 按模型层 2026-12-28 功能增量接入自动转正、训练异常与反馈微调，并适配数据获取目录扩充；0.4.0 增加逐条告警的模型误判快捷反馈，并把异常注入改为带判异回执的有界重试；0.5.0 按模型层 0.2.0 改为模型级训练异常报告（不标记具体样本），展示拟合依据并调整再适应请求；随后同步模型层 0.3.0：再适应改为在最新滑动训练集上重新训练，界面展示训练集容量/样本/淘汰/待训练量；0.6.0 按用户要求把“立刻注入一条异常数据”改为单次注入：有标注数据集选取一条已标注异常窗，无标注数据集由数据获取层的随机生成脚本生成一份异常数据，网关不再重试到判异。
 
 现有三个只读模块的真实约束直接决定了本架构：
 
-1. **模型模块 `0.1.1` 只有进程内 `ModelManager`**，没有 HTTP/IPC，且同一进程同一 `storage_dir` 只允许一个存活实例，**没有跨进程写锁**。不能让独立服务与前端各自创建一个 `ModelManager` 写同一目录。
+1. **模型模块 `0.2.0` 只有进程内 `ModelManager`**，没有 HTTP/IPC，且同一进程同一 `storage_dir` 只允许一个存活实例，**没有跨进程写锁**。不能让独立服务与前端各自创建一个 `ModelManager` 写同一目录。
 2. **数据获取模块 `0.1.0` 推荐嵌入模式**：`AcquisitionEngine` 接收任意实现公开 `process(signature, features)` 的 `model_port`，由宿主调度 `tick()`；独立的 `data_acquisition.debug_tool` 进程会自己创建一个 `ModelManager` 独占存储，只暴露 `dev/promote` 和数据接口，**不提供 `readapt/fallback/list_artifacts` 等模型管理 API**，且 `dev/promote` 无鉴权、文档明确要求不能暴露给普通前端。
 3. **工单模块 `0.1.0` 是进程内业务库**：`WorkOrderSystem` 通过公开构造参数接收模型状态源，以进程内锁 + 原子 `store.json` 持久化，同一 `storage_dir` 只允许一个活写者；它不提供 HTTP、会话、CSRF 或全局审计，要求调用方负责这些横切能力。因此由前端网关持有唯一实例，而不是再起一个服务或让多个进程写同一目录。
 
@@ -67,11 +67,11 @@
   - `GET /model?signature=` → `get_model` + `list_artifacts`；
   - `POST /rpc/process`：供数据获取宿主转发 `process`（公开接口）；
   - `POST /promote`、`/readapt`、`/fallback`：业务参数校验后调用公开方法；
-  - `POST /rpc/declare-training-error`：只转发 `signature` 与 `sample_id`/`features` 定位字段给公开 `declare_training_error`；
+  - `POST /rpc/declare-training-error`：只转发 `signature` 给公开 `declare_training_error(signature)`；训练期报错是模型级声明，不转发任何样本选择器；
   - `POST /rpc/fine-tune`：只转发 `signature`、`feedback_type` 与 `sample_id`/`features` 给公开 `fine_tune`；
   - `POST /shutdown`。
 - 公开业务异常映射为 HTTP 状态与 `error.type/error.message`：新增 `InvalidFeedbackTypeError`/`FeedbackRequestError`/`InvalidFeatureError` → 400、`UnknownSampleError` → 404、`ModelNotActiveError`/`ModelNotTrainingError` → 409、`FeedbackStoreError`/`StorageError` → 500；不吞异常、不把失败变成默认预测。`ModelManager.close()` 在 finally 中执行。
-- 为避免仅凭版本号误判能力，`/health` 通过 `hasattr`/`callable` 探测 `AUTO_PROMOTE_AFTER_SECONDS` 与 `ModelManager.fine_tune/declare_training_error`，返回 `capabilities`（`auto_promote_24h`、`training_anomaly`、`feedback_fine_tune`）；`ServiceManager.describe_runtime()` 把它透出为 `runtime.model_capabilities`。当前部署的 `model_layer 0.1.1` 功能修订三项均具备。
+- 为避免仅凭版本号误判能力，`/health` 通过 `hasattr`/`callable` 探测 `AUTO_PROMOTE_AFTER_SECONDS` 与 `ModelManager.fine_tune/declare_training_error`，返回 `capabilities`（`auto_promote_24h`、`training_anomaly`、`feedback_fine_tune`）；`ServiceManager.describe_runtime()` 把它透出为 `runtime.model_capabilities`。当前部署的 `model_layer 0.3.0` 三项能力均具备，并新增 `DEFAULT_DATASET_CAPACITY`/数据集统计字段。
 
 ### 2.3 数据获取宿主（`frontend.adapters.acquisition_host`）
 
@@ -131,7 +131,8 @@
 
 - 数据配置摘要来自 `/api/profiles`（数据获取宿主公开目录已准备后的值；当前 5 个配置，页面按数量动态渲染）。
 - 启动流时前端提交 `profile_id` 与可选 `signature`；数据引擎立即送首条基线正常样本，新签名会得到 `TrainingAccepted`。页面明确展示“训练接收”而不是正常判定。
-- 注入异常候选通过 `/api/acquisition/inject`；有源异常窗的数据配置用源标注异常窗；液压无源异常窗配置回退到数据获取层既有合成特征扰动，页面显示来源标签。
+- 注入异常数据通过 `/api/acquisition/inject`：数据集有标注时由数据获取层从已标注异常窗中选取一条（事件 `provenance=source_anomaly`、`source_label=1`）；无标注的液压配置由数据获取层新增的 `random_anomaly.py` / `scripts/generate_random_anomaly.py` 随机生成一份异常数据（`provenance=random_generated_anomaly`、`source_label=null`），页面显示来源标签。
+- **单次异常注入（0.6.0）**：`/api/acquisition/inject` 每次只调用一次公开 `inject_anomaly` 并保存一条事件；旧客户端传入的 `ensure_anomaly`、`max_attempts` 被忽略，网关不再围绕判异循环。响应仍为 `{event, attempts:1, event_ids:[id], effective, reason}`；模型返回 `is_anomaly=true` 才设 `effective=true/reason="anomaly_detected"`，训练期、模型调用失败或模型判常均如实返回 `reason`，不伪造告警、不修改模型阈值。注入响应后网关立即尝试一次工单历史同步；未判异事件可在事件上进一步提交“异常漏报”，需要再试时由用户再次点击。
 - 更改输入间隔/暂停/恢复/停止流仅调用数据获取公开方法；前端不自行重采样或修改特征。
 
 ### 4.3 轮询与实时性
@@ -147,25 +148,27 @@
 - 纯静态 `index.html` + `styles.css` + ES Modules，无 npm 运行时依赖、无 CDN、无外部字体/图表库；适合本机离线。
 - `app.js`：会话、路由、侧栏、全局服务轮询、站内通知轮询与铃铛、退出对话框、停止页；`pages/*.js` 六个工作区（含 `workorders.js` 的五个标签页与通知弹窗）与后台服务模态；`charts.js` 用内联 SVG 生成折线图、直方图、环图；`ui.js` 负责安全的文本转义、模态与 toast、事件表和后端状态；`utils.js` 为纯函数（有 Node 单测）。
 - `workorders.js` 的文案优先使用 `/api/work-orders/meta` 的标签，加载失败时使用本地兜底标签；状态机按钮按服务返回状态、当前用户角色、模块权限与责任人显示，后端仍会再次校验。动态备件行由 `actionDialog` 的 `onReady` 钩子创建；所有服务返回字符串经 `escapeHtml`/DOM `textContent` 渲染。
-- `model_feedback.js` 统一生成训练回执的“手动报错”与预测记录的“正常值报错 / 异常漏报”按钮、确认对话框和错误提示；仅当 `models.training_anomaly`/`models.fine_tune` 权限存在时渲染。按钮只读使用事件中的 `sample_ids[]`/`predictions[].sample_id`；`feedback_available=false` 或缺 ID 时不展示可用反馈并提示暂不可用。
+- 工单页每条告警卡及详情弹窗的“报告误判”按钮使用 `model_feedback` 引用并复用 `model_feedback.js` 的确认/提交逻辑；无引用时按钮禁用并明确标注“暂无可反馈样本”。按钮是否显示取决于当前用户是否有 `models.fine_tune`，告警操作权限与模型反馈权限相互独立。
+- `model_feedback.js` 统一生成训练回执的“报告训练期异常”（每个训练事件一个入口，不引用 `sample_ids`）与预测记录的“正常值报错 / 异常漏报”按钮、确认对话框和错误提示；仅当 `models.training_anomaly`/`models.fine_tune` 权限存在时渲染。预测反馈只读使用 `predictions[].sample_id`；`feedback_available=false` 或缺 ID 时不展示可用反馈并提示暂不可用。
 - 图表用 SVG `<title>` 提供原生悬停提示；阈值画成逐点折线以反映不同版本的阈值变化，不会用单一水平线掩盖版本差异。
 - 所有用户输入（姓名、签名、错误消息等）在放入 `innerHTML` 前经 `escapeHtml`，操作按钮用 `textContent`；事件通过委托绑定，无内联事件处理器。
 - CSP：`default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`。`unsafe-inline` 仅用于样式属性/动态布局与骨架，不用于脚本。
 
 ### 4.5 模型新功能适配（0.3.0）
 
-- **自动转正可视化**：模型列表/详情原样读取 `auto_promote_at`、`auto_promote_remaining_seconds`、`promotion_mode` 与 `dataset_has_anomalies`/`training_anomaly_count`/`feedback_count`。训练模型显示期限、剩余时间和“可按管理员操作提前转正”的说明；到期后的下一次页面轮询会补取模型层自动转换后的 active 状态与 `auto_24h` 来源，不在前端抢跑或改写状态。模型页的 5 秒轮询足以在到期后下一轮触发懒转正。
-- **训练期手动报错**：训练回执 `TrainingAccepted.sample_ids` 随事件历史原样进入页面；“数据接入”的最近事件和“监测分析”事件表向管理员显示“手动报错”。确认后调用 `POST /api/models/training-errors`，展示是否新标记、累计标签数；不重置/暂停 24 小时期限。旧训练缓冲内超出事件历史的样本没有 `sample_id`，前端不会凭空构造（当前事件历史最多 200 条）。
+- **自动转正可视化**：模型列表/详情原样读取 `auto_promote_at`、`auto_promote_remaining_seconds`、`promotion_mode` 与 `dataset_has_anomalies`/`fit_mode`/`feedback_count`。训练模型显示期限、剩余时间、“可按管理员操作提前转正”和当前/预计拟合依据的说明；到期后的下一次页面轮询会补取模型层自动转换后的 active 状态与 `auto_24h` 来源，不在前端抢跑或改写状态。模型页的 5 秒轮询足以在到期后下一轮触发懒转正。
+- **训练期模型级报错（0.5.0）**：“数据接入”的最近事件、“监测分析”事件表和“模型管理”训练模型详情向管理员提供“报告训练期异常”；确认后调用 `POST /api/models/training-errors`，请求仅 `{signature}`，不选择/不标记具体异常样本，也不追加训练数据；展示是否新报告、当前拟合依据，不重置/暂停 24 小时期限。模型详情在训练期与成果表显示 `fit_mode`：`pure_normal`（训练例为纯正常值）/`contains_anomalies`（训练例中有异常值）。
 - **预测反馈微调**：每条预测记录的 `sample_id` 与 `feedback_available` 随事件保存；管理员可提交“正常值报错”或“异常漏报”（分别对应 `false_positive`/`false_negative`）。界面对当前判异样本突出“正常值报错”、对当前判常样本突出“异常漏报”，同时保留另一种反馈入口；对话框说明会改阈值、不重训森林、无论 `applied` 与否都产生新版本且可回退。反馈成功后立即刷新事件与模型详情。
 - **样本有效期与降级**：预测 `sample_id` 依赖模型层滚动反馈表（默认 512 条/模型，FIFO）；超期/未知 ID 由模型层抛 `UnknownSampleError`，网关映射 404 `unknown_sample_error`，前端给出重新对新预测反馈的提示。反馈表损坏/不可写时模型仍返回有效预测但 `feedback_available=false`，页面显示“反馈暂不可用”而不发请求无关 ID。
-- **版本与健康联动**：模型层每次反馈都生成新成果版本，`work_order` 依赖的 active version 随之变化；工单设备健康会按版本变化等待新版本预测，不会把旧版本分数继续当成当前健康。`readapt` 重放当前成果的标签/反馈约束，`fallback` 恢复所选成果自己的阈值/标签/反馈快照；`dataset_has_anomalies` 为模型级累计标记。
-- **兼容旧运行数据**：模型层内部 registry/artifacts 的 schema 1 → 2 / format 1 → 2 迁移完全在模型层公开实现内完成；前端不解析这些文件。旧成果经模型层归一为 `legacy`，现有 active v1 的阈值、版本与工单健康可继续使用。默认数据目录经“复制后升级”和最终重启验证。
+- **版本与健康联动**：模型层每次反馈、转正、再适应都生成新成果版本，`work_order` 依赖的 active version 随之变化；工单设备健康会按版本变化等待新版本预测，不会把旧版本分数继续当成当前健康。`readapt` 在最新滑动训练集（当前成果历史 + 激活后运行时输入，容量 `dataset_capacity` 默认 4096、FIFO 淘汰）上重新拟合森林；不传污染率时沿用当前成果的 `fit_mode`（前端仅在用户改变污染率时显式传值，避免纯正常模型被无意切到含异常分位假设），`fallback` 恢复所选成果自己的阈值、`fit_mode`、反馈与训练集快照；`dataset_has_anomalies` 为模型级训练期报告标记。模型详情展示 `dataset_samples`/`dataset_capacity`/`dataset_evicted`/`pending_training_samples`，预测事件原样保存 `training_saved`。
+- **兼容旧运行数据**：模型层内部 registry schema 1/2 → 3、artifacts format 1/2 → 3 迁移完全在模型层公开实现内完成；前端不解析这些文件。旧逐样本标签只折算为模型级含异常假设，旧成果经模型层归一为 `legacy`，现有 active v1 的阈值、版本与工单健康可继续使用。
 
 ## 5. 工单与维修模块接入
 
 ### 5.1 单写者与公开调用面
 
 - `FrontendApp.__init__` 构造唯一 `WorkOrderSystem(self.data_dir / "work_order", model_source=RpcModelStateSource(self.services))`，网关是 `store.json` 的唯一写者；模块的方法自带进程内锁与原子落盘，网关不再加第二份工单业务状态。`WorkOrderSystem` 没有需要释放的连接，`FrontendApp.close()` 只需停止同步线程。
+- 网关另维护前端自己的告警→模型样本侧边关联 `<data_dir>/alert_feedback_links.json`（原子写、加载时容忍损坏并记录日志）。它位于工单模块目录之外，不改变 `WorkOrderSystem` 的 schema 或单写者边界。
 - `work_order_api.py` 是适配层：在 `ensure_backend_paths()` 后导入 `work_order` 顶层公开导出，使用 `WorkOrderSystem`、公开 DTO 与 `WorkOrderError` 子类、标签、`permissions_for_role`/`role_has_permission`、`AcquisitionSourceError`。不读取 `store.json`，不访问模块私有成员，不修改 `groups/work_order/**`。
 - 不使用独立工单 HTTP 服务，也不新增任何 TCP 监听；浏览器只能通过已鉴权的 `/api/work-orders/**` 访问。
 
@@ -178,10 +181,12 @@
 ### 5.3 数据获取历史同步
 
 - `RpcAcquisitionSource.history(limit=200)` 调用现有 `ServiceManager.call_host("acquisition", "GET", "/history", params={"limit": limit})`，返回公开事件列表。网关是同步的调用方，不构造第二个 `AcquisitionEngine`。
-- `start_services=True` 时，`frontend-work-order-sync` 后台线程约每 1 秒调用 `WorkOrderAPI.sync_from_acquisition()`，委托给 `WorkOrderSystem.sync_from_acquisition(source, limit=200)`；同一历史重复读取由模块去重键判定为 duplicate，不重复累计健康/告警。
+- `start_services=True` 时，`frontend-work-order-sync` 后台线程约每 1 秒调用 `WorkOrderAPI.sync_from_acquisition()`。该适配方法在串行锁内读取数据获取历史，逐条调用公开 `WorkOrderSystem.ingest_acquisition_event`；同一历史重复读取仍由模块去重键判定，不重复累计健康/告警。之所以逐条而不是仅调用聚合型 `sync_from_acquisition`，是为了在公开摄入结果的 `observations[].alert.id` 与原始事件的 `predictions[].sample_id` 之间建立关联；所有写入仍由 `WorkOrderSystem` 自己完成。
 - `AcquisitionSourceError`（数据获取宿主暂不可用）在后台和读前即时同步中被静默跳过；其他同步异常最多每约 10 秒记一次日志，线程继续运行。模型宿主不可用不会阻止同步数据历史；`state` 类读取随后按 5.2 明确失败。
 - 后台线程停止事件由 `FrontendApp.close()` 设置，最多等待 3 秒。`--no-services` 验收模式不启动后台线程，但 API 在读取前仍会尝试即时同步。
 - 只摄入 `ok=true` 的真正 `prediction`；训练接收与模型调用失败被忽略。数据获取宿主历史上限 200，若事件在两次同步之间滚出窗口则无法追回（已知限制）；工单持久化状态不受宿主重启影响。
+- 对每次被接受且有告警的观察，适配器按其 `index` 取同一事件 `predictions[index].sample_id`。仅当模型返回非空 `sample_id` 时才更新该告警的关联；事件没有 sample_id（预测反馈查找表不可用）不覆盖之前可用的关联。关联按告警 id 保存 `signature`、`sample_id`、`anomaly_score`、`model_version`、`event_id`、`occurred_at` 等。
+- 告警 DTO 在网关返回前递归附加 `model_feedback`（列表、详情、设备状态、告警流转响应均适用；工单摘要/详情不附带）。模块返回副本由网关装饰，数据库里的 `work_order/store.json` 不写入此字段。
 
 ### 5.4 路由、权限、审计与错误
 
@@ -190,7 +195,14 @@
 - 业务异常以 `error.code` 映射 HTTP 400/403/404/409/503/500，保留模块原始 `message`。写操作无论成功或 `WorkOrderError`/`GatewayError` 失败都追加到 `audit.jsonl`，并记录 `target`/`code` 或字段摘要；读操作不写全局审计。
 - 站内通知由模块按管理员/维修人员受众生成；网关只做当前用户过滤和已读标记，不可见通知按 404 处理。
 
-### 5.5 页面与交互
+### 5.5 告警快捷误判反馈
+
+- 管理员在“工单与维修”的每条告警卡（以及详情弹窗页脚）可点击“报告误判”。按钮不新增工单模块写接口，而是复用现有 `POST /api/models/fine-tune`：`feedback_type="false_positive"`、`signature` 和 `sample_id` 均取该告警的 `model_feedback` 引用。权限为 `models.fine_tune`，审计动作为 `models.fine_tune`。
+- 该操作只调整模型阈值并生成一个新的模型版本；告警本身的状态、责任人、工单关联不变。用户仍需按正常流程确认/解决告警或完成工单。反馈导致版本变化后，设备健康按既有版本规则等待新版本预测再恢复。
+- 没有可用 `model_feedback` 引用时（本版本上线前遗留告警、反馈样本超出滚动窗口、侧边关联文件丢失/损坏、预测回执无 sample_id），页面显示“暂无可反馈样本”并禁用按钮，绝不借用其他样本或伪造 sample_id。后续该签名新的判异观测会更新关联。
+- 侧边文件损坏/无法读取只影响快捷反馈，不影响告警、工单读写；下一次同步可为新告警重新建立关联。该文件与模型层 `sample_id` 有效性窗口共同构成功能限制，见 `SELF_AUDIT.md`。
+
+### 5.6 页面与交互
 
 - `web/js/pages/workorders.js` 提供“设备健康”“告警中心”“维修工单”“维修团队”“维修统计”五个标签页；`app.js` 将其挂到 `#/workorders`，并在顶栏维护通知铃铛与未读徽标。
 - 页面主要无状态地呈现 DTO：筛选条件触发对应列表查询；操作对话框只收集业务输入，提交后重新拉取；按钮可用性结合状态、模块权限与当前责任人。动态备件行、名册联动等通过 `ui.js` 的 `actionDialog.onReady` 扩展点挂载。
@@ -226,11 +238,12 @@ frontend/
 │  ├─ artifacts/
 │  ├─ training/
 │  └─ feedback/               # 模型层近期预测反馈查找表（前端不直接读取）
+├─ alert_feedback_links.json  # 前端维护的告警→模型 sample_id 侧边关联
 └─ work_order/                # 工单模块公开 storage_dir
    └─ store.json              # 由网关内 WorkOrderSystem 唯一写入
 ```
 
-前端不解析 `registry.json` / 成果 / 反馈文件；`model_store` 的读写只发生在模型宿主内的 `ModelManager`。前端网关也不解析 `store.json`；其结构、schema 和原子写入由 `WorkOrderSystem` 管理，损坏时模块报 `CorruptStoreError` 而不是覆盖。数据获取事件历史只在宿主内存（最多 200 条），重启后清空；模型训练缓冲、激活成果、近期预测反馈查找表、身份、审计与工单状态在磁盘保留。
+前端不解析 `registry.json` / 成果 / 反馈文件；`model_store` 的读写只发生在模型宿主内的 `ModelManager`。前端网关也不解析 `store.json`；其结构、schema 和原子写入由 `WorkOrderSystem` 管理，损坏时模块报 `CorruptStoreError` 而不是覆盖。`alert_feedback_links.json` 由 `WorkOrderAPI` 独占维护、原子写入；损坏或缺失时仅使快捷反馈降级，不影响工单存储。数据获取事件历史只在宿主内存（最多 200 条），重启后清空；模型训练缓冲、激活成果、近期预测反馈查找表、身份、审计、工单状态与告警样本侧边关联在磁盘保留。
 
 ## 8. 启动器
 
@@ -243,6 +256,6 @@ frontend/
 ## 9. 扩展点
 
 - 工单与维修已通过 `work_order 0.1.0` 公开契约接入；设备台账、独立维保计划、备件库存/成本与报表审批等仍不在本组范围，不伪造数据。未来其他小组若提供独立 DTO/API，可按同样方式在网关新增只读适配与工作区，避免重复捕获其他模块内部状态。
-- 模型层 0.1.1 的 2026-12-28 增量（自动转正、训练异常、反馈微调）已按顶层公开接口接入；若模型层后续新增公开方法，继续在 `model_host` 加白名单私有端点、在网关加细粒度权限和审计，并用能力探测而不是仅凭版本号判断。不得直接读取 `registry.json`、`artifacts/`、`training/` 或 `feedback/` 内部布局。
+- 模型层 0.3.0 的 2026-12-31 修订（运行时样本入有界滑动训练集、`readapt` 重新训练）已按顶层公开接口接入，前端只读取 `ModelInfo`/`PredictionBatch` 公开字段；若模型层后续新增公开方法，继续在 `model_host` 加白名单私有端点、在网关加细粒度权限和审计，并用能力探测而不是仅凭版本号判断。不得直接读取 `registry.json`、`artifacts/`、`datasets/`、`training/` 或 `feedback/` 内部布局。
 - 若其他小组需要读取本平台状态，应以 `docs/API.md` 为起点协商；模型/数据获取小组若提供跨进程原生服务，可替换 `service_manager.py` 的内部宿主适配，而保持网关 API 与页面不变。
 - 模型层若未来提供新的公开查询（例如训练指标），在模型宿主对应私有 RPC 前端控制器中加白名单端点，再在 `FrontendApp` 做角色映射；不得从 `registry.json`/`.joblib` 内部布局读取。

@@ -44,6 +44,11 @@ from .features import (
     prepare_profile,
 )
 from .model_port import ModelLayerPort
+from .random_anomaly import (
+    RANDOM_GENERATED_ANOMALY_PROVENANCE,
+    generate_random_anomaly,
+    validate_synthetic_sigma,
+)
 from .runtime import default_state_dir, read_service_state
 from .types import (
     ChannelSpec,
@@ -82,6 +87,7 @@ __all__ = [
     "NoActiveStreamError",
     "PreciseSample",
     "PreparedProfile",
+    "RANDOM_GENERATED_ANOMALY_PROVENANCE",
     "RemoteCommandError",
     "RunSpec",
     "SampleEvent",
@@ -97,11 +103,13 @@ __all__ = [
     "default_dataset_dir",
     "default_state_dir",
     "fit_robust_scaler",
+    "generate_random_anomaly",
     "impute_limited_gaps",
     "launch_background",
     "prepare_profile",
     "read_service_state",
     "stop_background",
     "validate_interval",
+    "validate_synthetic_sigma",
     "__version__",
 ]

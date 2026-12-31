@@ -217,7 +217,7 @@ export async function mountAnalytics(container, ctx) {
       <section class="panel analysis-table-panel">
         <header class="panel-head"><div><p class="panel-kicker">EVENT LEDGER</p><h2 class="panel-title">事件明细</h2></div><span class="panel-chip">${filtered.length} 条</span></header>
         ${table}
-        ${canGiveFeedback ? `<p class="panel-footnote">模型反馈仅由管理员提交：训练回执可“手动报错”，预测可按真实情况提交“正常值报错”（false_positive）或“异常漏报”（false_negative）。反馈只调整阈值并保存一个新版本；手动异常标签与训练反馈按最新约束生效。</p>` : ""}
+        ${canGiveFeedback ? `<p class="panel-footnote">模型反馈仅由管理员提交：训练回执可“报告训练期异常”（模型级声明，不选择或标记具体样本；报告后转正拟合按训练例含异常值处理，未报告按训练例纯正常值处理），预测可按真实情况提交“正常值报错”（false_positive）或“异常漏报”（false_negative）。预测反馈只调整阈值并保存一个新版本。</p>` : ""}
       </section>`;
   }
 

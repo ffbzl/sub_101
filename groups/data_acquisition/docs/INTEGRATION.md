@@ -17,7 +17,7 @@
 
 ### 2.1 嵌入宿主进程（推荐给模型管理/训练系统）
 
-`model_layer 0.1.1` 只提供进程内 `ModelManager`，没有独立服务/跨进程传输接口。所以当上层已有一个唯一存活的 `ModelManager` 时，由该进程组合：
+`model_layer 0.3.0` 只提供进程内 `ModelManager`，没有独立服务/跨进程传输接口。所以当上层已有一个唯一存活的 `ModelManager` 时，由该进程组合：
 
 ```python
 from pathlib import Path
@@ -50,7 +50,7 @@ events = engine.tick()
 
 - 它通过 `ModelLayerPort.open(storage_dir)` 惰性导入并实例化公开 `ModelManager`（找不到可导入的 `model_layer` 抛 `ModelLayerUnavailableError`）；这正是“模型模块没有独立进程时尝试唤起”的实现——模型层没有独立 IPC，唤起的是它公开的进程内 manager。
 - 进程内有后台 ticker 线程，按 `interval_seconds` 对每条流送入正常样本；HTTP 控制面只处理控制命令。
-- 它成为该 `storage_dir` 的唯一数据写入者。**不要再从其他进程直接写同一个 `model_store`**；模型层 0.1.1 无跨进程文件锁。需要模型管理视图/转正与数据获取共用 manager 时，采用 2.1 的嵌入方式。
+- 它成为该 `storage_dir` 的唯一数据写入者。**不要再从其他进程直接写同一个 `model_store`**；模型层 0.3.0 无跨进程文件锁。需要模型管理视图/转正与数据获取共用 manager 时，采用 2.1 的嵌入方式。
 - 独立服务提供 `POST /dev/promote`（默认 `enable_dev_controls=True`，可用 `--no-dev-controls` 关掉）仅用于开发验收：跳过权限、直接调用模型层公开 `promote()`。它不是生产转正 API；生产授权由模型管理/上层实现。
 
 ## 3. 数据输入契约
@@ -94,12 +94,12 @@ model_layer.ModelManager.process(signature, X)
 |---|---|---|
 | `start_device(profile_id)` | 立即送入 1 条基线池正常样本，置为当前目标流；下一次自动输入在 `interval` 后 | `normal` / `normal_pool` |
 | 自动 `tick()` | 每个到期的流最多送 1 条；间隔按单调时钟；lag 后不会补发一串爆发 | `normal` / `normal_pool` |
-| `inject_anomaly(...)` | **立即**送 1 条，不等定时器、不重置 `next_due`；优先源异常窗 | `anomaly` / `source_anomaly` |
-| 同上，profile 无源异常窗 | 取基线窗口 + 合成标准化特征偏移（清楚地标记） | `anomaly` / `synthetic_feature_shift` |
+| `inject_anomaly(...)` | **立即**送 1 条，不等定时器、不重置 `next_due`；数据集有标注时从源标注异常窗中选 1 条 | `anomaly` / `source_anomaly`、`source_label=1` |
+| 同上，数据集无标注（无源异常窗） | 由 `generate_random_anomaly`（独立脚本 `scripts/generate_random_anomaly.py` 同一实现）随机生成 1 份异常数据 | `anomaly` / `random_generated_anomaly`、`source_label=null` |
 | `set_interval(seconds)` | 修改所有流的下次到期时间为“现在 + 新间隔”，保留现有流和模型状态 | 不产生事件 |
 | `pause()` / `resume()` | 暂停/恢复自动 tick；显式 `start_device` 仍会立刻送首条、`inject_anomaly` 仍立即送；`resume` 将各流下次到期设为“现在 + 间隔” | 不产生事件 |
 
-`inject_anomaly` 的“异常”指**输入候选**：模型仍可能判 `is_anomaly=False`，training 阶段仍只返回 `TrainingAccepted`。事件 `provenance` 和 `source_label` 让上层区分源异常标签（`source_label=1`）和合成扰动（`source_label=null`、`provenance=synthetic_feature_shift`）。
+`inject_anomaly` 每次只送**一条**“异常输入候选”：模型仍可能判 `is_anomaly=False`，training 阶段仍只返回 `TrainingAccepted`；网关/前端不围绕判异结果自动重试。事件 `provenance` 和 `source_label` 让上层区分源异常标签（`source_label=1`、`provenance=source_anomaly`）和随机生成的异常数据（`source_label=null`、`provenance=random_generated_anomaly`）。若 profile 有标注但不存在完整异常窗，`inject_anomaly` 抛 `SamplingPoolEmptyError`，不会伪造异常。`PreparedProfile.has_annotations` 表示数据集是否带已知 `0/1` 标注；无标注 profile 可另用脚本 `scripts/generate_random_anomaly.py` 单独生成 JSON 样本（支持 `--seed`、`--sigma`、`--output`）。
 
 ## 4. Python API 速查
 
@@ -124,7 +124,7 @@ AcquisitionEngine(
 | `start_device(profile_id, *, signature=None, stream_id=None)` | `SampleEvent` | 立刻发送首条正常样本；重复 `stream_id`/`signature` 抛 `DuplicateStreamError`；未知 profile 抛 `UnknownProfileError` |
 | `stop_device(stream_id)` | `dict` | 停止并移除流；若它是目标流，目标转为最后剩余流或 `None` |
 | `tick(now=None)` | `list[SampleEvent]` | 发送所有到期流的至多各 1 条；暂停时返回空；可由宿主按任意小周期调用，内置服务用后台线程 |
-| `inject_anomaly(*, stream_id=None, signature=None)` | `SampleEvent` | 立即送 1 条异常候选；都不传时用当前目标流；无流抛 `NoActiveStreamError` |
+| `inject_anomaly(*, stream_id=None, signature=None)` | `SampleEvent` | 立即送 1 条异常数据：有标注选 1 条已标注异常窗，无标注由随机生成器生成 1 条；都不传时用当前目标流；无流抛 `NoActiveStreamError` |
 | `set_interval(seconds)` | `{"previous_interval_seconds", "interval_seconds"}` | 调整并重排下次到期；非法抛 `InvalidIntervalError` |
 | `pause()` / `resume()` | `dict` | 自动输入暂停/恢复 |
 | `status()` | `dict`（JSON 可序列化） | `interval_seconds`、`paused`、`target_stream_id`、`streams`、`counters`、`profiles`、`model_port`、历史用量 |
@@ -144,6 +144,7 @@ prepared.schema.feature_names             # 例: ('LS701.mean', 'LS701.std', ...
 prepared.schema.feature_dim               # 72
 prepared.normal_samples[0].features       # tuple[float, ...]，定长
 prepared.anomaly_samples                 # 可能为空元组（液压参考 profile）
+prepared.has_annotations                 # 液压=False；有 0/1 标注的 profile=True
 ```
 
 `DatasetProfile` 字段：`profile_id/signature/display_name/equipment_class/equipment_class_label/description/channels/sampling/source/runs/feature_config/provenance_summary`。`PreparedProfile.schema` 含 `center` / `scale`（只在基线窗口拟合）、`baseline_windows`、`anomaly_windows`、特征名等。`DatasetCatalog` 的 prepared 缓存是只读的；重复准备同 profile 应得到确定性相同结果。
@@ -329,7 +330,7 @@ http_thread.start()
 - [ ] `start` 后 `health` 通过；`status` 的 `interval_seconds` 与启动参数一致；无流时不发模型调用。
 - [ ] `interval` 调整成功后 `status` 反映新值；非法值返回结构化错误且不改变原间隔。
 - [ ] `start-device --profile lab_batch_distillation` 立刻返回 `training`，累计数在后续定时 tick 增长；训练期没有预测字段。
-- [ ] `inject-anomaly` 不受定时器约束；有标签 profile 返回 `source_anomaly`，液压 profile 返回 `synthetic_feature_shift` 且 `source_label=null`。
+- [ ] `inject-anomaly` 不受定时器约束且每次只送 1 条；有标签 profile 返回 `source_anomaly`（`source_label=1`），液压 profile 返回 `random_generated_anomaly` 且 `source_label=null`；运行 `scripts/generate_random_anomaly.py --seed N` 输出同口径 JSON，并对有标注 profile 默认拒绝生成。
 - [ ] 经管理员流程（生产）或 `dev-promote`（仅开发验收）转正后，定时正常样本与立即异常都返回 `PredictionBatch` 字段（`model_version/artifact_id/threshold/contamination/predictions`），不修改 `is_anomaly`/阈值。
 - [ ] 模型调用失败时事件 `ok=false`/`outcome_kind="error"`、`model_errors` 增长，后续仍可继续；不把它当正常。
 - [ ] 前端/API 不暴露无鉴权的调试控制面或 `/dev/promote`；生产调用经后端鉴权/审计。

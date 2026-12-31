@@ -56,7 +56,7 @@ class RealModelAndAcquisitionIntegrationTests(unittest.TestCase):
     def test_real_state_health_alert_conversion_and_version_staleness(self) -> None:
         model_layer = self.model_layer
         data_acquisition = self.data_acquisition
-        self.assertEqual(model_layer.__version__, "0.1.1")
+        self.assertEqual(model_layer.__version__, "0.3.0")
         self.assertEqual(data_acquisition.__version__, "0.1.0")
         acquisition_clock = AcquisitionClock()
         wall_now = datetime(2026, 12, 28, 9, 0, 0, tzinfo=timezone.utc)

@@ -1,5 +1,61 @@
 # 版本记录
 
+## 0.6.0 — 2026-12-31（异常注入改为单次来源分支）
+
+按用户要求调整“立刻注入一次异常数据”的前端调用行为，并同步数据获取层 2026-12-31 的随机异常生成修订：
+
+- `POST /api/acquisition/inject` 改为**每次只调用一次**数据获取宿主 `/inject-anomaly`，移除网关内 `ensure_anomaly`/`max_attempts` 的 20 次有界重试；旧客户端附带的这两个字段被忽略，响应保持 `{event, attempts:1, event_ids:[id], effective, reason}`，审计明细不再记录 `ensure_anomaly`。
+- 数据来源遵循数据获取层分支：数据集有标注时由 `inject_anomaly` 选取一条已标注异常窗（`provenance="source_anomaly"`、`source_label=1`）；无标注时由 `scripts/generate_random_anomaly.py` 同一实现随机生成一份异常数据（`provenance="random_generated_anomaly"`、`source_label=null`）。网关不判断标注、不生成样本，只转发公开接口并展示真实回执。
+- 网页“立刻注入一条异常数据”和每条流卡片“注入”按钮的请求体改为 `{}` / `{stream_id}`；文案、toast 与帮助条目改为“每次点击只注入一条，不自动重试”，模型判常时如实提示“未生成告警，可报告异常漏报”；`/api/profiles` 新增透传 `has_annotations`，数据集页显示“源标注异常窗”或“随机生成异常数据（无标注）”。
+- Python 集成测试更新：注入接口单次语义、旧重试字段被忽略、审计 `attempts=1` 且无 `ensure_anomaly`；既有告警快捷反馈用例通过多次显式单次注入获得判异；主流程验证有标注 `source_anomaly` 与液压无标注 `random_generated_anomaly`（含旧重试字段仍只注入一条）。11 项 Python 测试通过；Node 6 项通过。
+- 文档 `README.md`、`OWNERS.md`、`docs/API.md`、`docs/ARCHITECTURE.md`、`docs/USER_GUIDE.md`、`docs/SELF_AUDIT.md`、`ASSET_MANIFEST.json` 同步。
+
+## 0.5.0 — 2026-12-30（2026-12-31 同步模型层 0.3.0 修订）
+
+适配模型层 `0.2.0`：训练期异常报告改为模型级拟合假设，不再选择或标记具体异常样本。
+
+### 变更
+
+- `POST /api/models/training-errors` 与 `model_host /rpc/declare-training-error` 只转发 `{signature}`；旧客户端附带 `sample_id`/`features` 被忽略，不传入模型层。
+- `model_feedback.js`：训练回执只显示一个“报告训练期异常”按钮（不再按 `sample_ids` 逐条生成“手动报错”），确认框说明模型级拟合假设；预测反馈按钮仍按预测 `sample_id` 工作。
+- 模型管理页：训练中模型新增“报告训练期异常”操作；详情和成果表展示 `fit_mode`（训练例中有异常值 / 训练例为纯正常值）、`dataset_has_anomalies` 与反馈数，不再展示逐样本异常标签数；再适应仅在用户改变污染率时显式传 `contamination`，避免纯正常模型被无意切到含异常分位假设。
+- 数据接入/监测分析/用户指南/API/架构/自审计文档同步新语义；版本 `0.5.0`，只读依赖模型层 `0.2.0`（feature revision `2026-12-30`）。
+- 2026-12-31 同步模型层 `0.3.0`（feature revision `2026-12-31`）：模型管理页展示 `dataset_capacity`/`dataset_samples`/`dataset_evicted`/`pending_training_samples`，当前训练集指标改读 `dataset_samples`；再适应按钮、确认框、成功提示与文档改为“在最新滑动训练集上重新训练并保存新版本”（不再声称只重算阈值）；回退说明补充训练集快照恢复。前端版本保持 `0.5.0`，API 形状与权限不变。
+
+### 测试与验证
+
+- 更新 Python 集成测试：模型级报告幂等、旧选择器被忽略、`fit_mode` 字段、训练样本 ID 仍可用于预测反馈、告警注入/快捷反馈链路（需要判异的用例先报告训练期异常）。
+- Chrome E2E 选择器与断言更新为“报告训练期异常”、`fit_mode` 与禁用词检查。
+
+## 0.4.0 — 2026-12-29
+
+在工单与维修页面增加逐条告警的模型误判快捷反馈，并让“立刻注入一条异常数据”按模型判异闭环重试。
+
+### 新增
+
+- 工单网关在同步公开数据获取历史时逐条调用 `WorkOrderSystem.ingest_acquisition_event`，从公开结果的告警 id 与原始事件的预测行索引捕获“告警 → 模型 `sample_id`”关联，保存到前端侧边文件 `<data_dir>/alert_feedback_links.json`（不写入工单模块的正式存储目录）。
+- 告警列表、详情与设备状态中的告警 DTO 由网关附加 `model_feedback` 引用（`available`、`sample_id`、`signature`、`anomaly_score`、`model_version`、`event_id`、`occurred_at`）；不改变 `work_order` 模块的 DTO/存储契约。
+- 工单与维修页每条告警卡及详情弹窗新增管理员“报告误判”按钮：直接使用该告警关联的模型样本提交 `false_positive`，复用现有模型反馈确认对话框、错误提示与 `models.fine_tune` 权限/审计；只调整阈值并生成模型版本，不改变告警状态。样本引用缺失/过期时显示“暂无可反馈样本”，不会借用其他样本。
+- `POST /api/acquisition/inject` 新增可选 `ensure_anomaly`（布尔）与 `max_attempts`（1–50，默认 20）。启用时网关最多尝试指定条数的公开 `inject_anomaly`，直到模型返回 `is_anomaly=true`；响应增加 `attempts`、`event_ids`、`effective`、`reason`，训练期/模型失败/达到上限均如实返回，不伪造告警。注入后立即触发一次工单历史同步。
+- UI“立刻注入一条异常数据”与每条流的“注入”按钮使用有界重试逻辑；toast 明确显示尝试次数、是否判异、训练期或未命中提示，并提示可对未命中事件报告“异常漏报”。
+
+### 修复
+
+- 原“立即注入异常候选”只发送一条源异常候选，是否进入告警取决于模型 `is_anomaly`。默认模型在该次运行中对两条候选均判常，因此页面只有事件、没有告警，表现为“点击无作用”。新逻辑保留候选语义与全部原始事件，只在模型确实判异时结束重试；达到上限或训练期会明确失败/未命中原因。
+- 网关侧补充注入重试/有效标记的审计明细（`attempts`、`event_ids`、`ensure_anomaly`、`effective`、`reason`）；单条注入调用仍保持原有接口兼容。
+- 工单同步改为逐条公开摄入以保留告警关联，仍通过 `WorkOrderSystem` 公开方法写入；所有既有去重、健康/告警计算和模型版本语义保持不变。
+
+### 测试与验证
+
+- Python `unittest` 共 **11 项通过**：新增 1 项 `test_alert_feedback_integration.py`，覆盖有界注入校验与判异成功、告警 ID → 模型样本引用、告警列表/详情/设备状态引用、网关重启后仅凭侧边关联仍可向模型提交 `false_positive`、反馈后告警仍保持打开、注入/反馈审计。
+- 工单 Chrome E2E **8 项通过**：在现有真实告警流中新增“报告误判”界面确认、模型版本递增与反馈计数断言，并重新生成 `14-workorders-alerts.png`（显示每条告警的快捷按钮）。
+- 主流程 Chrome E2E **15 项通过**：通过新的“立刻注入一条异常数据”按钮完成异常注入流程；`04-acquisition.png` 显示新按钮与说明。
+- Node 单测 6 项、模型新功能 Chrome E2E 8 项继续通过；截图 01–18 保持最新。
+
+### 文档
+
+- `README.md`、`OWNERS.md`、`docs/API.md`、`docs/ARCHITECTURE.md`、`docs/USER_GUIDE.md`、`docs/SELF_AUDIT.md`、`ASSET_MANIFEST.json` 同步告警快捷反馈、注入选项、侧边文件与验证结果。
+
 ## 0.3.0 — 2026-12-28
 
 按模型层 `0.1.1`（2026-12-28 功能增量）公开文档适配 24 小时自动转正、训练期手动异常声明与预测反馈微调，并同步数据获取目录扩充到 5 个预置配置。

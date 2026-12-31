@@ -191,17 +191,31 @@ class EngineTests(unittest.TestCase):
         prepared = self.catalog.prepare("lab_batch_distillation")
         normal_matrix = np.asarray([item.features for item in prepared.normal_samples])
         self.assertFalse(np.any(np.all(np.isclose(normal_matrix, injected[0]), axis=1)))
+        anomaly_matrix = np.asarray([item.features for item in prepared.anomaly_samples])
+        self.assertTrue(
+            np.any(np.all(np.isclose(anomaly_matrix, injected[0]), axis=1)),
+            "annotated profiles must inject an existing labelled anomaly window",
+        )
+        self.assertTrue(prepared.has_annotations)
+        source = next(
+            item
+            for item in prepared.anomaly_samples
+            if item.source_run == event.source_run
+            and item.window_start == event.window_start
+            and item.window_end == event.window_end
+        )
+        self.assertEqual(source.source_label, 1)
         counters = engine.status()["counters"]
         self.assertEqual(counters["normal_samples_sent"], 1)
         self.assertEqual(counters["anomaly_injections"], 1)
 
-    def test_reference_only_profile_injects_marked_synthetic_perturbation(self) -> None:
+    def test_reference_only_profile_injects_random_generated_anomaly(self) -> None:
         engine, model, _clock = self.make_engine()
         start_event = engine.start_device("general_hydraulic_test_rig")
         self.assertEqual(start_event.feature_dim, 136)
         self.assertIsNone(start_event.source_label)
         injected = engine.inject_anomaly()
-        self.assertEqual(injected.provenance, "synthetic_feature_shift")
+        self.assertEqual(injected.provenance, "random_generated_anomaly")
         self.assertEqual(injected.input_kind, "anomaly")
         self.assertIsNone(injected.source_label)
         self.assertTrue(injected.ok)
@@ -212,8 +226,9 @@ class EngineTests(unittest.TestCase):
         self.assertFalse(np.array_equal(normal_matrix, injected_matrix))
         self.assertEqual(
             engine.status()["streams"][0]["anomaly_injection_source"],
-            "synthetic_feature_shift",
+            "random_generated_anomaly",
         )
+        self.assertFalse(engine.status()["streams"][0]["has_annotations"])
         self.assertGreater(DEFAULT_SYNTHETIC_SIGMA, 0)
 
     def test_start_another_device_updates_target_and_supports_signature_lookup(self) -> None:

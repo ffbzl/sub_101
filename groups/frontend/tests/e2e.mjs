@@ -141,7 +141,7 @@ try {
     await shot("04-acquisition");
   });
 
-  await step("readapt threshold only, then fall back to v1 via the UI", async () => {
+  await step("readapt retrains on the sliding dataset, then fall back to v1 via the UI", async () => {
     await page.locator("[data-route-link='models']").click();
     await page.waitForSelector("[data-model-action='readapt']");
     await page.locator("[data-model-action='readapt']").click();
@@ -151,7 +151,7 @@ try {
     await page.locator(".modal-footer .btn-primary").click();
     await waitModalGone();
     await page.waitForFunction(() => document.querySelector(".artifact-table")?.textContent.includes("v2"));
-    await toastContains("阈值已再适应");
+    await toastContains("再适应完成");
     await page.waitForSelector("[data-model-action='fallback']");
     await page.locator("[data-model-action='fallback']").click();
     await page.waitForSelector("input[name='fallback-version']");
@@ -161,7 +161,7 @@ try {
     await page.waitForFunction(() => document.querySelector(".artifact-table tr.is-current-row")?.textContent.includes("v1"));
     await toastContains("v1");
     assert.equal(await page.locator(".artifact-table tbody tr").count(), 2);
-    assert.match(await page.locator("#model-detail .metric-grid").innerText(), /校准样本\s*[1-9]\d*/);
+    assert.match(await page.locator("#model-detail .metric-grid").innerText(), /滑动训练集\s*[1-9]\d*/);
     await shot("05-models");
   });
 

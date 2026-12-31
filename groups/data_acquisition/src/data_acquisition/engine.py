@@ -26,6 +26,12 @@ from .errors import (
     UnknownStreamError,
 )
 from .features import PreparedProfile
+from .random_anomaly import (
+    DEFAULT_SYNTHETIC_SIGMA,
+    RANDOM_GENERATED_ANOMALY_PROVENANCE,
+    generate_random_anomaly,
+    validate_synthetic_sigma,
+)
 from .types import PreciseSample, SampleEvent
 
 logger = logging.getLogger("data_acquisition.engine")
@@ -33,7 +39,6 @@ logger = logging.getLogger("data_acquisition.engine")
 DEFAULT_INTERVAL_SECONDS = 2.0
 MIN_INTERVAL_SECONDS = 0.05
 MAX_INTERVAL_SECONDS = 86400.0
-DEFAULT_SYNTHETIC_SIGMA = 8.0
 
 
 def validate_interval(seconds: Any) -> float:
@@ -77,9 +82,10 @@ class AcquisitionEngine:
     """Schedule pre-saved samples to a model port and record every outcome.
 
     Normal scheduled input is drawn only from the baseline (normal) pool.
-    ``inject_anomaly`` prefers fully labeled source-anomaly windows and falls
-    back to a clearly marked synthetic feature-space perturbation when the
-    source profile has no anomaly labels.
+    ``inject_anomaly`` injects exactly one candidate: an annotated profile
+    contributes one of its fully anomaly-labelled windows; an unlabelled
+    profile is served by the random anomaly generator (the same implementation
+    as ``scripts/generate_random_anomaly.py``).
     """
 
     def __init__(
@@ -98,10 +104,7 @@ class AcquisitionEngine:
             raise TypeError("model_port must expose a public process(signature, features) method")
         if isinstance(max_history, bool) or not isinstance(max_history, int) or max_history < 1:
             raise ValueError("max_history must be a positive integer")
-        if isinstance(synthetic_sigma, bool) or not isinstance(synthetic_sigma, numbers.Real):
-            raise ValueError("synthetic_sigma must be a positive number")
-        if not math.isfinite(float(synthetic_sigma)) or float(synthetic_sigma) <= 0:
-            raise ValueError("synthetic_sigma must be a positive finite number")
+        synthetic_sigma = validate_synthetic_sigma(synthetic_sigma)
         self._catalog = catalog
         self._model_port = model_port
         self._interval = validate_interval(interval_seconds)
@@ -258,10 +261,20 @@ class AcquisitionEngine:
             if prepared.anomaly_samples:
                 sample = prepared.choose_anomaly(self._rng)
                 provenance = "source_anomaly"
+            elif prepared.has_annotations:
+                raise SamplingPoolEmptyError(
+                    f"profile {prepared.profile.profile_id!r} has annotations but no "
+                    "window whose labels are all 1; refusing to fabricate an anomaly"
+                )
             else:
-                base = prepared.choose_normal(self._rng)
-                sample = self._synthetic_anomaly(base, prepared)
-                provenance = "synthetic_feature_shift"
+                # There is no labelled anomaly record to pick; a dedicated
+                # random generator creates one anomaly candidate instead.
+                sample = generate_random_anomaly(
+                    prepared,
+                    rng=self._rng,
+                    sigma=self._synthetic_sigma,
+                )
+                provenance = RANDOM_GENERATED_ANOMALY_PROVENANCE
             return self._send_locked(
                 stream=stream,
                 trigger="immediate_anomaly",
@@ -269,35 +282,6 @@ class AcquisitionEngine:
                 provenance=provenance,
                 sample=sample,
             )
-
-    def _synthetic_anomaly(
-        self, base: PreciseSample, prepared: PreparedProfile
-    ) -> PreciseSample:
-        vector = np.asarray(base.features, dtype=np.float64)
-        n = vector.size
-        mask = np.fromiter((self._rng.random() < 0.5 for _ in range(n)), dtype=bool, count=n)
-        if not mask.any():
-            mask[self._rng.randrange(n)] = True
-        magnitudes = self._synthetic_sigma * np.fromiter(
-            (0.85 + 0.3 * self._rng.random() for _ in range(n)),
-            dtype=np.float64,
-            count=n,
-        )
-        signs = np.where(mask, 1.0, -1.0)
-        perturbed = vector + signs * magnitudes
-        if not np.isfinite(perturbed).all():
-            raise FloatingPointError("synthetic anomaly vector is not finite")
-        return PreciseSample(
-            profile_id=prepared.profile.profile_id,
-            signature=base.signature,
-            features=tuple(float(v) for v in perturbed),
-            source_run=base.source_run,
-            window_start=base.window_start,
-            window_end=base.window_end,
-            timestamp=base.timestamp,
-            source_label=None,
-            pool="anomaly",
-        )
 
     def pause(self) -> dict[str, Any]:
         with self._lock:
@@ -474,10 +458,15 @@ class AcquisitionEngine:
                         "feature_dim": stream.prepared.schema.feature_dim,
                         "baseline_windows": stream.prepared.schema.baseline_windows,
                         "anomaly_windows": stream.prepared.schema.anomaly_windows,
+                        "has_annotations": stream.prepared.has_annotations,
                         "anomaly_injection_source": (
                             "source_anomaly"
                             if stream.prepared.anomaly_samples
-                            else "synthetic_feature_shift"
+                            else (
+                                "source_anomaly_unavailable"
+                                if stream.prepared.has_annotations
+                                else RANDOM_GENERATED_ANOMALY_PROVENANCE
+                            )
                         ),
                         "next_due_in_seconds": None
                         if self._paused

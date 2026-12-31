@@ -23,6 +23,7 @@ from model_layer import (
     ActivationResult,
     AUTO_PROMOTE_AFTER_SECONDS,
     ArtifactLoadError,
+    DEFAULT_DATASET_CAPACITY,
     DEFAULT_FEEDBACK_CAPACITY,
     FeedbackRequestError,
     FeedbackStoreError,
@@ -99,10 +100,17 @@ class ModelManagerTestCase(unittest.TestCase):
                 return Path(info.path)
         raise AssertionError(f"version {version} not found")
 
-    def make_active(self, manager: ModelManager | None = None) -> ModelManager:
+    def make_active(
+        self,
+        manager: ModelManager | None = None,
+        *,
+        report_error: bool = False,
+    ) -> ModelManager:
         if manager is None:
             manager = self.manager()
         manager.process(self.signature, self.normal)
+        if report_error:
+            manager.declare_training_error(self.signature)
         result = manager.promote(self.signature)
         self.assertEqual(result.version, 1)
         return manager
@@ -338,8 +346,9 @@ class ModelManagerTestCase(unittest.TestCase):
         history: np.ndarray = saved["history"]
 
         expected_scores = -model.score_samples(history)
+        # 未报告训练异常：训练例视为纯正常值，阈值严格高于所有训练样本分数。
         expected_threshold = float(
-            np.quantile(expected_scores, 1.0 - 0.05, method="linear")
+            np.nextafter(np.max(expected_scores), np.inf)
         )
         self.assertAlmostEqual(artifact.threshold, expected_threshold, places=12)
 
@@ -354,9 +363,8 @@ class ModelManagerTestCase(unittest.TestCase):
         np.testing.assert_allclose(scores, expected_scores)
         flags = np.array([item.is_anomaly for item in batch.predictions])
         np.testing.assert_array_equal(flags, scores >= expected_threshold)
-        # 默认 5% 污染率下，样本内会被分位点标记出的异常数量应大于 0 且远小于全量。
-        self.assertGreater(int(flags.sum()), 0)
-        self.assertLess(int(flags.sum()), 160)
+        # 纯正常假设下，全部训练样本都判为正常。
+        self.assertEqual(int(flags.sum()), 0)
 
         outlier = manager.predict(self.signature, [[9.0, 9.0, 9.0, 9.0]])
         self.assertEqual(outlier.sample_count, 1)
@@ -396,56 +404,84 @@ class ModelManagerTestCase(unittest.TestCase):
     # ------------------------------------------------------------------
     # 再适应与版本
     # ------------------------------------------------------------------
-    def test_readapt_recomputes_threshold_only_and_increments_versions(self) -> None:
+    def test_readapt_retrains_on_latest_dataset_and_increments_versions(self) -> None:
         manager = self.make_active()
         v1_path = self.artifact_path(manager, 1)
         v1_bytes = v1_path.read_bytes()
         v1_payload = joblib.load(v1_path)
 
-        # 用 spy 替换 fit：只要再适应尝试重新拟合森林，测试就会失败。
-        # 这比“用相同 seed 重训后的分数相近”更强，因为同 seed 重训可能得到
-        # 一模一样的树，单靠分数无法证明没有重训。
-        with patch.object(
-            IsolationForest,
-            "fit",
-            side_effect=AssertionError("readapt() 不允许重新拟合孤立森林"),
-        ):
+        # 激活后的运行时输入先进入滑动训练集，再在 readapt 时用于重新拟合。
+        runtime = self.rng.normal(loc=3.0, scale=0.5, size=(25, 4))
+        batch = manager.predict(self.signature, runtime)
+        self.assertTrue(batch.training_saved)
+        info = manager.get_model(self.signature)
+        self.assertEqual(info.dataset_capacity, 4096)
+        self.assertEqual(info.dataset_samples, 185)
+        self.assertEqual(info.dataset_evicted, 0)
+        self.assertEqual(info.pending_training_samples, 25)
+
+        fit_calls: list[tuple[int, ...]] = []
+        original_fit = IsolationForest.fit
+
+        def counting_fit(
+            model: IsolationForest,
+            X: np.ndarray,
+            y: np.ndarray | None = None,
+            sample_weight: np.ndarray | None = None,
+        ) -> IsolationForest:
+            fit_calls.append(tuple(np.asarray(X).shape))
+            return original_fit(model, X, y=y, sample_weight=sample_weight)
+
+        with patch.object(IsolationForest, "fit", new=counting_fit):
             second = manager.readapt(self.signature)
-            third = manager.readapt(self.signature, contamination=0.2)
+        self.assertEqual(fit_calls, [(185, 4)])
 
         self.assertEqual(second.version, 2)
         self.assertEqual(second.previous_version, 1)
         self.assertIsNone(second.requested_version)
         self.assertEqual(second.artifact_id, f"{self.signature}_v2")
-        self.assertAlmostEqual(second.threshold, v1_payload["threshold"], places=12)
         self.assertAlmostEqual(second.contamination, 0.05)
         self.assertEqual(v1_path.read_bytes(), v1_bytes)
 
         v2_payload = joblib.load(self.artifact_path(manager, 2))
-        # 校准历史与分裂森林保持原样；只重新计算阈值并保存新成果。
-        np.testing.assert_allclose(v2_payload["history"], v1_payload["history"])
-        np.testing.assert_allclose(
-            -v2_payload["model"].score_samples(v1_payload["history"]),
-            -v1_payload["model"].score_samples(v1_payload["history"]),
+        self.assertEqual(v2_payload["format_version"], 4)
+        self.assertEqual(v2_payload["training_samples"], 185)
+        self.assertEqual(v2_payload["history_base_index"], 0)
+        self.assertEqual(v2_payload["history"].shape, (185, 4))
+        np.testing.assert_allclose(v2_payload["history"][:160], self.normal)
+        np.testing.assert_allclose(v2_payload["history"][160:], runtime)
+        # 新森林确实基于扩充后的数据集重新训练，而不是复用 v1 的树。
+        changed = any(
+            not np.array_equal(after.tree_.threshold, before.tree_.threshold)
+            for after, before in zip(
+                v2_payload["model"].estimators_, v1_payload["model"].estimators_
+            )
         )
-        for tree_after, tree_before in zip(
-            v2_payload["model"].estimators_, v1_payload["model"].estimators_
-        ):
-            np.testing.assert_array_equal(
-                tree_after.tree_.threshold, tree_before.tree_.threshold
-            )
-            np.testing.assert_array_equal(
-                tree_after.tree_.children_left, tree_before.tree_.children_left
-            )
-            np.testing.assert_array_equal(
-                tree_after.tree_.children_right, tree_before.tree_.children_right
-            )
+        self.assertTrue(changed)
+        self.assertEqual(manager.get_model(self.signature).pending_training_samples, 0)
 
+        third = manager.readapt(self.signature, contamination=0.2)
         self.assertEqual(third.version, 3)
         self.assertEqual(third.previous_version, 2)
         self.assertAlmostEqual(third.contamination, 0.2)
         # 污染率越高，分位点越低（阈值下降）。
-        self.assertLess(third.threshold, second.threshold)
+        third_payload = joblib.load(self.artifact_path(manager, 3))
+        self.assertEqual(third_payload["fit_mode"], "contains_anomalies")
+        self.assertEqual(third_payload["model"].contamination, 0.2)
+        self.assertEqual(third_payload["history"].shape, (185, 4))
+        self.assertAlmostEqual(
+            third_payload["threshold"],
+            float(
+                np.quantile(
+                    -third_payload["model"].score_samples(
+                        third_payload["history"]
+                    ),
+                    0.8,
+                    method="linear",
+                )
+            ),
+            places=12,
+        )
         self.assertEqual(manager.get_model(self.signature).active_version, 3)
         self.assertEqual(manager.get_model(self.signature).next_version, 4)
         self.assertAlmostEqual(
@@ -455,14 +491,12 @@ class ModelManagerTestCase(unittest.TestCase):
         self.assertAlmostEqual(v2_again["contamination"], 0.05)
 
         # 不传参数时沿用当前激活成果的 contamination。
-        with patch.object(
-            IsolationForest,
-            "fit",
-            side_effect=AssertionError("readapt() 不允许重新拟合孤立森林"),
-        ):
-            fourth = manager.readapt(self.signature)
+        fourth = manager.readapt(self.signature)
         self.assertEqual(fourth.version, 4)
         self.assertAlmostEqual(fourth.contamination, 0.2)
+        fourth_payload = joblib.load(self.artifact_path(manager, 4))
+        self.assertEqual(fourth_payload["fit_mode"], "contains_anomalies")
+        self.assertEqual(fourth_payload["model"].contamination, 0.2)
         self.assertAlmostEqual(fourth.threshold, third.threshold, places=12)
         self.assertEqual(
             [item.version for item in manager.list_artifacts(self.signature)],
@@ -575,6 +609,7 @@ class ModelManagerTestCase(unittest.TestCase):
         self.assertEqual(fresh.get_model(self.signature).available_versions, (1, 2))
 
     def test_config_validation(self) -> None:
+        self.assertEqual(DEFAULT_DATASET_CAPACITY, 4096)
         with self.assertRaises(InvalidConfigError):
             ModelConfig(n_estimators=0)
         with self.assertRaises(InvalidConfigError):
@@ -583,6 +618,10 @@ class ModelManagerTestCase(unittest.TestCase):
             ModelConfig(contamination=0.6)
         with self.assertRaises(InvalidConfigError):
             ModelConfig(random_state=-1)
+        for bad_capacity in (0, -1, True, 1.5, "10"):
+            with self.subTest(dataset_capacity=bad_capacity):
+                with self.assertRaises(InvalidConfigError):
+                    ModelConfig(dataset_capacity=bad_capacity)  # type: ignore[arg-type]
 
     def test_counters_are_independent_per_model(self) -> None:
         manager = self.manager(config=ModelConfig(n_estimators=30, random_state=7))
@@ -642,16 +681,27 @@ class ModelManagerTestCase(unittest.TestCase):
         self.assertEqual(prediction.model_version, 1)
         self.assertAlmostEqual(prediction.threshold, v1_threshold, places=12)
 
-        # 回退到旧成果后再适应：以旧成果的森林和历史为准，但继续使用更大的独立版本号。
+        # 回退恢复 v1 的训练集快照；之后那次预测的 2 条输入进入滑动训练集，
+        # 再适应以这 162 条重新训练，但继续使用更大的独立版本号。
         after_fallback_readapt = restarted.readapt(self.signature)
         self.assertEqual(after_fallback_readapt.version, 4)
         self.assertEqual(after_fallback_readapt.previous_version, 1)
         self.assertAlmostEqual(after_fallback_readapt.contamination, 0.05)
+        v4_payload = joblib.load(self.artifact_path(restarted, 4))
+        self.assertEqual(v4_payload["training_samples"], 162)
+        self.assertEqual(v4_payload["history_base_index"], 0)
+        np.testing.assert_allclose(v4_payload["history"][:160], self.normal)
+        np.testing.assert_allclose(v4_payload["history"][160:], self.normal[:2])
+        expected_v4 = float(
+            np.nextafter(
+                np.max(-v4_payload["model"].score_samples(v4_payload["history"])),
+                np.inf,
+            )
+        )
         self.assertAlmostEqual(
-            after_fallback_readapt.threshold, v1_threshold, places=12
+            after_fallback_readapt.threshold, expected_v4, places=12
         )
         self.assertEqual(restarted.get_model(self.signature).next_version, 5)
-        self.assertGreater(after_fallback_readapt.threshold, v3.threshold)
 
     def test_fallback_to_missing_version_prefers_nearest_lower_existing(self) -> None:
         manager = self.make_active()
@@ -912,13 +962,14 @@ class ModelManagerTestCase(unittest.TestCase):
         text = (self.root / "registry.json").read_text(encoding="utf-8")
         self.assertIn(self.signature, text)
         document = json.loads(text)
-        self.assertEqual(document["schema_version"], 2)
+        self.assertEqual(document["schema_version"], 4)
         entry = document["models"][0]
         self.assertEqual(entry["status"], "active")
         self.assertEqual(entry["next_version"], 2)
         self.assertEqual(entry["active_version"], 1)
         self.assertEqual(entry["training_samples"], 0)
         self.assertEqual(entry["committed_versions"], [1])
+        self.assertNotIn("training_anomaly_indices", entry)
 
         manager.process("训练中设备", self.normal[:3])
         document = json.loads(
@@ -984,10 +1035,12 @@ class ModelManagerTestCase(unittest.TestCase):
         self.assertEqual(artifact.training_anomaly_count, 0)
         self.assertEqual(artifact.feedback_count, 0)
         payload = joblib.load(artifact.path)
-        self.assertEqual(payload["format_version"], 2)
+        self.assertEqual(payload["format_version"], 4)
         self.assertFalse(payload["history_anomaly_mask"].any())
         self.assertEqual(payload["feedback_events"], [])
         self.assertEqual(payload["promotion_mode"], "auto_24h")
+        self.assertEqual(payload["fit_mode"], "pure_normal")
+        self.assertEqual(payload["model"].contamination, "auto")
 
     def test_auto_promotion_is_lazy_triggered_by_queries_and_startup(self) -> None:
         manager = self.manager()
@@ -1008,105 +1061,111 @@ class ModelManagerTestCase(unittest.TestCase):
         self.assertEqual(info.active_version, 1)
         self.assertEqual(info.promotion_mode, "auto_24h")
 
-    def test_training_error_labels_calibrate_auto_promoted_threshold(self) -> None:
+    def test_clean_training_fit_assumes_pure_normal_values(self) -> None:
         manager = self.manager()
         accepted = manager.observe(self.signature, self.normal[:80])
-        train_prefix = accepted.sample_ids[0].rsplit(":", 1)[0]
+        self.assertFalse(accepted.dataset_has_anomalies)
+        info = manager.get_model(self.signature)
+        self.assertEqual(info.fit_mode, "pure_normal")
+        self.assertEqual(info.training_anomaly_count, 0)
 
-        first = manager.declare_training_error(
-            self.signature, sample_id=accepted.sample_ids[5]
-        )
+        manager.promote(self.signature)
+        payload = joblib.load(self.artifact_path(manager, 1))
+        self.assertEqual(payload["format_version"], 4)
+        self.assertEqual(payload["fit_mode"], "pure_normal")
+        self.assertEqual(payload["model"].contamination, "auto")
+        self.assertFalse(payload["history_anomaly_mask"].any())
+        self.assertEqual(payload["history"].shape, (80, 4))
+        scores = -payload["model"].score_samples(payload["history"])
+        expected = float(np.nextafter(np.max(scores), np.inf))
+        self.assertAlmostEqual(payload["threshold"], expected, places=12)
+
+        batch = manager.predict(self.signature, self.normal[:80])
+        self.assertFalse(any(item.is_anomaly for item in batch.predictions))
+        outlier = np.array([[15.0, 15.0, 15.0, 15.0]])
+        probe = manager.predict(self.signature, outlier)
+        self.assertTrue(probe.predictions[0].is_anomaly)
+
+    def test_training_error_report_switches_fit_to_contains_anomalies_without_labels(
+        self,
+    ) -> None:
+        manager = self.manager()
+        accepted = manager.observe(self.signature, self.normal[:80])
+
+        first = manager.declare_training_error(self.signature)
         self.assertIsInstance(first, TrainingAnomalyResult)
-        self.assertTrue(first.newly_labeled)
-        self.assertEqual(first.training_anomaly_count, 1)
+        self.assertTrue(first.reported)
+        self.assertTrue(first.newly_reported)
         self.assertEqual(first.total_samples, 80)
         self.assertTrue(first.dataset_has_anomalies)
+        self.assertEqual(first.fit_mode, "contains_anomalies")
         self.assertEqual(first.auto_promote_at, accepted.auto_promote_at)
-        duplicate = manager.declare_training_error(
-            self.signature, sample_id=accepted.sample_ids[5]
-        )
-        self.assertFalse(duplicate.newly_labeled)
-        self.assertEqual(duplicate.training_anomaly_count, 1)
+        self.assertIsNone(first.sample_id)
+        self.assertFalse(first.newly_labeled)
+        self.assertEqual(first.training_anomaly_count, 0)
 
-        outlier = np.array([15.0, 15.0, 15.0, 15.0])
-        added = manager.declare_training_error(self.signature, features=outlier)
-        self.assertTrue(added.newly_labeled)
-        self.assertEqual(added.sample_id, f"{train_prefix}:80")
-        self.assertEqual(added.total_samples, 81)
-        self.assertEqual(added.training_anomaly_count, 2)
-        both = manager.declare_training_error(
-            self.signature, sample_id=added.sample_id, features=outlier
-        )
-        self.assertFalse(both.newly_labeled)
-        self.assertEqual(both.training_anomaly_count, 2)
+        duplicate = manager.declare_training_error(self.signature)
+        self.assertTrue(duplicate.reported)
+        self.assertFalse(duplicate.newly_reported)
+        self.assertEqual(duplicate.total_samples, 80)
 
-        with self.assertRaises(FeedbackRequestError):
-            manager.declare_training_error(
-                self.signature, sample_id=added.sample_id, features=outlier + 1.0
-            )
-        with self.assertRaises(FeedbackRequestError):
-            manager.declare_training_error(
-                self.signature,
-                sample_id=added.sample_id,
-                features=np.ones(3),
-            )
-        with self.assertRaises(UnknownSampleError):
-            manager.declare_training_error(
-                self.signature, sample_id=f"{train_prefix}:999"
-            )
-        for malformed in (f"{train_prefix}:\u00b2", f"{train_prefix}:" + "9" * 5000):
-            with self.assertRaises(UnknownSampleError):
-                manager.declare_training_error(
-                    self.signature, sample_id=malformed
-                )
-        with self.assertRaises(FeedbackRequestError):
-            manager.declare_training_error(
-                self.signature,
-                features=np.vstack([self.normal[0], self.normal[1]]),
-            )
+        # 旧的样本选择器参数不再参与任何标记或追加；即使原样回传也不改变样本集。
+        ignored = manager.declare_training_error(
+            self.signature,
+            sample_id=accepted.sample_ids[5],
+            features=np.array([[15.0, 15.0, 15.0, 15.0]]),
+        )
+        self.assertFalse(ignored.newly_reported)
+        self.assertEqual(ignored.total_samples, 80)
+        self.assertIsNone(ignored.sample_id)
+        self.assertEqual(ignored.training_anomaly_count, 0)
 
         before = manager.get_model(self.signature)
         self.assertIs(before.status, ModelStatus.TRAINING)
-        self.assertEqual(before.training_samples, 81)
+        self.assertEqual(before.training_samples, 80)
         self.assertTrue(before.dataset_has_anomalies)
-        self.assertEqual(before.training_anomaly_count, 2)
+        self.assertEqual(before.training_anomaly_count, 0)
+        self.assertEqual(before.fit_mode, "contains_anomalies")
         self.assertEqual(before.auto_promote_at, accepted.auto_promote_at)
 
-        # 手动报错不暂停/重置 24h：到期照常自动转正并按异常标签校准阈值。
+        # 手动报错不暂停/重置 24h：到期照常自动转正，按“训练例含异常值”拟合。
         self.clock.advance(hours=24)
         info = manager.get_model(self.signature)
         self.assertIs(info.status, ModelStatus.ACTIVE)
         self.assertEqual(info.promotion_mode, "auto_24h")
         self.assertEqual(info.active_version, 1)
         self.assertTrue(info.dataset_has_anomalies)
-        self.assertEqual(info.training_anomaly_count, 2)
+        self.assertEqual(info.training_anomaly_count, 0)
+        self.assertEqual(info.fit_mode, "contains_anomalies")
 
         payload = joblib.load(self.artifact_path(manager, 1))
-        mask = np.asarray(payload["history_anomaly_mask"], dtype=bool)
-        self.assertEqual(np.flatnonzero(mask).tolist(), [5, 80])
-        np.testing.assert_allclose(payload["history"][80], outlier)
+        self.assertEqual(payload["format_version"], 4)
+        self.assertFalse(payload["history_anomaly_mask"].any())
+        self.assertEqual(payload["history"].shape, (80, 4))
+        self.assertEqual(payload["fit_mode"], "contains_anomalies")
+        self.assertEqual(payload["model"].contamination, 0.05)
         scores = -payload["model"].score_samples(payload["history"])
-        baseline = float(
-            np.quantile(
-                scores[~mask], 1.0 - payload["contamination"], method="linear"
-            )
+        expected = float(
+            np.quantile(scores, 1.0 - payload["contamination"], method="linear")
         )
-        expected = min(baseline, float(scores[mask].min()))
         self.assertAlmostEqual(payload["threshold"], expected, places=12)
         self.assertEqual(payload["promotion_mode"], "auto_24h")
 
         probe = manager.predict(
-            self.signature, np.vstack([self.normal[5], outlier])
+            self.signature,
+            np.vstack([self.normal[:80], [[15.0, 15.0, 15.0, 15.0]]]),
         )
-        self.assertTrue(probe.predictions[0].is_anomaly)
-        self.assertTrue(probe.predictions[1].is_anomaly)
+        self.assertGreater(
+            sum(1 for item in probe.predictions[:80] if item.is_anomaly), 0
+        )
+        self.assertTrue(probe.predictions[80].is_anomaly)
         self.assertEqual(manager.get_model(self.signature).feedback_count, 0)
 
     # ------------------------------------------------------------------
     # 前端反馈微调 / 阈值校正
     # ------------------------------------------------------------------
     def test_false_positive_raises_threshold_above_sample_score_and_persists(self) -> None:
-        manager = self.make_active()
+        manager = self.make_active(report_error=True)
         initial = manager.predict(self.signature, self.normal)
         index = next(
             idx for idx, record in enumerate(initial.predictions) if record.is_anomaly
@@ -1128,7 +1187,7 @@ class ModelManagerTestCase(unittest.TestCase):
         self.assertGreater(result.new_threshold, result.anomaly_score)
         self.assertTrue(result.applied)
         self.assertEqual(result.feedback_count, 1)
-        self.assertFalse(result.dataset_has_anomalies)
+        self.assertTrue(result.dataset_has_anomalies)
         self.assertEqual(result.artifact_id, f"{self.signature}_v2")
 
         after = manager.predict(self.signature, self.normal[index : index + 1])
@@ -1139,7 +1198,7 @@ class ModelManagerTestCase(unittest.TestCase):
         info = manager.get_model(self.signature)
         self.assertEqual(info.active_version, 2)
         self.assertEqual(info.feedback_count, 1)
-        self.assertFalse(info.dataset_has_anomalies)
+        self.assertTrue(info.dataset_has_anomalies)
         v1_payload = joblib.load(self.artifact_path(manager, 1))
         self.assertEqual(v1_payload["feedback_events"], [])
         self.assertAlmostEqual(v1_payload["threshold"], result.old_threshold)
@@ -1158,7 +1217,9 @@ class ModelManagerTestCase(unittest.TestCase):
             result.new_threshold,
         )
 
-    def test_false_negative_lowers_threshold_to_score_and_marks_dataset_anomalous(self) -> None:
+    def test_false_negative_lowers_threshold_to_score_without_marking_training_dataset(
+        self,
+    ) -> None:
         manager = self.make_active()
         initial = manager.predict(self.signature, self.normal)
         index = next(
@@ -1178,13 +1239,13 @@ class ModelManagerTestCase(unittest.TestCase):
         self.assertLess(result.new_threshold, result.old_threshold)
         self.assertTrue(result.applied)
         self.assertEqual(result.feedback_count, 1)
-        self.assertTrue(result.dataset_has_anomalies)
+        self.assertFalse(result.dataset_has_anomalies)
 
         after = manager.predict(self.signature, self.normal[index : index + 1])
         self.assertEqual(after.model_version, 2)
         self.assertTrue(after.predictions[0].is_anomaly)
         info = manager.get_model(self.signature)
-        self.assertTrue(info.dataset_has_anomalies)
+        self.assertFalse(info.dataset_has_anomalies)
         self.assertEqual(info.training_anomaly_count, 0)
         self.assertEqual(info.feedback_count, 1)
         payload = joblib.load(self.artifact_path(manager, 2))
@@ -1194,7 +1255,7 @@ class ModelManagerTestCase(unittest.TestCase):
         )
 
     def test_raw_feature_feedback_and_training_sample_ids_after_promotion(self) -> None:
-        manager = self.make_active()
+        manager = self.make_active(report_error=True)
         initial = manager.predict(self.signature, self.normal)
         index = next(
             idx for idx, record in enumerate(initial.predictions) if record.is_anomaly
@@ -1244,7 +1305,7 @@ class ModelManagerTestCase(unittest.TestCase):
         )
         self.assertEqual(res.version, 2)
         self.assertEqual(res.sample_id, training_id)
-        self.assertTrue(res.dataset_has_anomalies)
+        self.assertFalse(res.dataset_has_anomalies)
         v1_path = next(
             item.path
             for item in trainer.list_artifacts(self.signature)
@@ -1258,7 +1319,7 @@ class ModelManagerTestCase(unittest.TestCase):
         self.assertLessEqual(res.new_threshold, expected_score + 1e-15)
 
     def test_conflicting_feedback_latest_wins_and_readapt_and_fallback_keep_snapshots(self) -> None:
-        manager = self.make_active()
+        manager = self.make_active(report_error=True)
         initial = manager.predict(self.signature, self.normal)
         high_index = next(
             idx for idx, record in enumerate(initial.predictions) if record.is_anomaly
@@ -1290,7 +1351,31 @@ class ModelManagerTestCase(unittest.TestCase):
 
         v4 = manager.readapt(self.signature)
         self.assertEqual(v4.version, 4)
-        self.assertAlmostEqual(v4.threshold, v3.new_threshold, places=15)
+        # 运行时预测的 160 + 2 条样本已进入训练集；重训后反馈事件按新森林重评分。
+        v4_payload = joblib.load(self.artifact_path(manager, 4))
+        self.assertEqual(v4_payload["training_samples"], 322)
+        self.assertEqual(len(v4_payload["feedback_events"]), 2)
+        for event in v4_payload["feedback_events"]:
+            rescored = float(
+                -v4_payload["model"].score_samples(
+                    event["features"].reshape(1, -1)
+                )[0]
+            )
+            self.assertAlmostEqual(event["anomaly_score"], rescored, places=12)
+        expected = float(
+            np.quantile(
+                -v4_payload["model"].score_samples(v4_payload["history"]),
+                1.0 - v4_payload["contamination"],
+                method="linear",
+            )
+        )
+        for event in v4_payload["feedback_events"]:
+            event_score = float(event["anomaly_score"])
+            if event["feedback_type"] == "false_negative":
+                expected = min(expected, event_score)
+            else:
+                expected = max(expected, float(np.nextafter(event_score, np.inf)))
+        self.assertAlmostEqual(v4.threshold, expected, places=12)
         self.assertEqual(manager.get_model(self.signature).feedback_count, 2)
         self.assertEqual(
             [(a.version, a.feedback_count) for a in manager.list_artifacts(self.signature)],
@@ -1505,7 +1590,7 @@ class ModelManagerTestCase(unittest.TestCase):
         self.assertEqual(raw.version, 3)
 
     def test_redundant_feedback_still_versions_and_readapt_replays_constraints(self) -> None:
-        manager = self.make_active()
+        manager = self.make_active(report_error=True)
         initial = manager.predict(self.signature, self.normal)
         high_index = next(i for i, r in enumerate(initial.predictions) if r.is_anomaly)
         low_index = next(i for i, r in enumerate(initial.predictions) if not r.is_anomaly)
@@ -1533,10 +1618,7 @@ class ModelManagerTestCase(unittest.TestCase):
         payload = joblib.load(self.artifact_path(manager, 4))
         self.assertAlmostEqual(payload["contamination"], 0.2)
         scores = -payload["model"].score_samples(payload["history"])
-        mask = np.asarray(payload["history_anomaly_mask"], dtype=bool)
-        expected = float(
-            np.quantile(scores[~mask], 1.0 - 0.2, method="linear")
-        )
+        expected = float(np.quantile(scores, 1.0 - 0.2, method="linear"))
         for event in payload["feedback_events"]:
             event_score = float(event["anomaly_score"])
             if event["feedback_type"] == "false_negative":
@@ -1597,8 +1679,311 @@ class ModelManagerTestCase(unittest.TestCase):
         self.assertEqual(legacy.get_model(self.signature).promotion_mode, "manual")
         self.assertEqual(legacy.get_model(self.signature).feedback_count, 0)
         new_payload = joblib.load(self.artifact_path(legacy, 2))
-        self.assertEqual(new_payload["format_version"], 2)
+        self.assertEqual(new_payload["format_version"], 4)
         self.assertFalse(new_payload["history_anomaly_mask"].any())
+        self.assertEqual(new_payload["fit_mode"], "contains_anomalies")
+
+    def test_schema2_sample_indices_and_format2_mask_migrate_to_model_level_flag(
+        self,
+    ) -> None:
+        manager = self.manager()
+        manager.process(self.signature, self.normal[:20])
+        manager.promote(self.signature)
+        artifact_path = self.artifact_path(manager, 1)
+        manager.close()
+
+        # 旧 format 2 带有逐样本掩码：加载时只折算为模型级含异常假设，掩码归零。
+        raw_payload = joblib.load(artifact_path)
+        raw_payload["format_version"] = 2
+        raw_payload.pop("fit_mode", None)
+        mask = np.zeros((20,), dtype=bool)
+        mask[3] = True
+        raw_payload["history_anomaly_mask"] = mask
+        joblib.dump(raw_payload, artifact_path)
+
+        # 旧 schema 2 训练条目带逐样本异常下标：折算为 dataset_has_anomalies。
+        registry_path = self.root / "registry.json"
+        document = json.loads(registry_path.read_text(encoding="utf-8"))
+        document["schema_version"] = 2
+        document["models"][0]["dataset_has_anomalies"] = True
+        document["models"][0]["training_anomaly_indices"] = [3]
+        registry_path.write_text(
+            json.dumps(document, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
+        legacy = self.manager()
+        info = legacy.get_model(self.signature)
+        self.assertEqual(info.fit_mode, "contains_anomalies")
+        self.assertTrue(info.dataset_has_anomalies)
+        self.assertEqual(info.training_anomaly_count, 0)
+        readapted = legacy.readapt(self.signature)
+        self.assertEqual(readapted.version, 2)
+        payload = joblib.load(self.artifact_path(legacy, 2))
+        self.assertEqual(payload["format_version"], 4)
+        self.assertEqual(payload["fit_mode"], "contains_anomalies")
+        self.assertFalse(payload["history_anomaly_mask"].any())
+        persisted = json.loads(registry_path.read_text(encoding="utf-8"))
+        self.assertEqual(persisted["schema_version"], 4)
+        self.assertNotIn("training_anomaly_indices", persisted["models"][0])
+
+    # ------------------------------------------------------------------
+    # 运行时样本进入滑动训练集 / readapt 重新训练
+    # ------------------------------------------------------------------
+    def test_runtime_samples_persist_and_readapt_retrains_after_restart(self) -> None:
+        manager = self.make_active()
+        runtime = self.rng.normal(loc=2.0, scale=0.3, size=(30, 4))
+        batch = manager.predict(self.signature, runtime)
+        self.assertTrue(batch.training_saved)
+        dataset_files = list((self.root / "datasets").glob("*.npz"))
+        self.assertEqual(len(dataset_files), 1)
+        with np.load(dataset_files[0], allow_pickle=False) as archive:
+            self.assertEqual(archive["samples"].shape, (190, 4))
+            self.assertEqual(int(archive["base_index"]), 0)
+
+        info = manager.get_model(self.signature)
+        self.assertEqual(info.dataset_capacity, 4096)
+        self.assertEqual(info.dataset_samples, 190)
+        self.assertEqual(info.dataset_evicted, 0)
+        self.assertEqual(info.pending_training_samples, 30)
+
+        restarted = self.restart(manager)
+        info = restarted.get_model(self.signature)
+        self.assertEqual(info.dataset_samples, 190)
+        self.assertEqual(info.dataset_evicted, 0)
+        self.assertEqual(info.pending_training_samples, 30)
+        # 重启不会因为训练集持久化而自动重训。
+        self.assertEqual(info.active_version, 1)
+        self.assertEqual(info.next_version, 2)
+
+        v2 = restarted.readapt(self.signature)
+        self.assertEqual(v2.version, 2)
+        payload = joblib.load(self.artifact_path(restarted, 2))
+        self.assertEqual(payload["format_version"], 4)
+        self.assertEqual(payload["training_samples"], 190)
+        self.assertEqual(payload["history_base_index"], 0)
+        np.testing.assert_allclose(payload["history"][:160], self.normal)
+        np.testing.assert_allclose(payload["history"][160:], runtime)
+        info = restarted.get_model(self.signature)
+        self.assertEqual(info.dataset_samples, 190)
+        self.assertEqual(info.pending_training_samples, 0)
+
+    def test_dataset_capacity_bounds_runtime_dataset_and_preserves_sample_indices(
+        self,
+    ) -> None:
+        manager = self.manager(
+            config=ModelConfig(dataset_capacity=10, random_state=7)
+        )
+        receipt = manager.observe(self.signature, self.normal[:8])
+        manager.promote(self.signature)
+        info = manager.get_model(self.signature)
+        self.assertEqual(info.dataset_capacity, 10)
+        self.assertEqual(info.dataset_samples, 8)
+        self.assertEqual(info.dataset_evicted, 0)
+
+        manager.predict(self.signature, self.normal[8:13])
+        info = manager.get_model(self.signature)
+        self.assertEqual(info.dataset_samples, 10)
+        self.assertEqual(info.dataset_evicted, 3)
+        self.assertEqual(info.pending_training_samples, 5)
+        # 最旧的 3 条（id 0..2）被淘汰，id 3 仍在窗口内。
+        with self.assertRaises(UnknownSampleError):
+            manager.fine_tune(
+                self.signature, "false_positive", sample_id=receipt.sample_ids[2]
+            )
+
+        v2 = manager.readapt(self.signature)
+        self.assertEqual(v2.version, 2)
+        payload = joblib.load(self.artifact_path(manager, 2))
+        self.assertEqual(payload["training_samples"], 10)
+        self.assertEqual(payload["history_base_index"], 3)
+        np.testing.assert_allclose(payload["history"], self.normal[3:13])
+        with self.assertRaises(UnknownSampleError):
+            manager.fine_tune(
+                self.signature, "false_positive", sample_id=receipt.sample_ids[2]
+            )
+        kept = manager.fine_tune(
+            self.signature, "false_positive", sample_id=receipt.sample_ids[7]
+        )
+        self.assertEqual(kept.version, 3)
+
+        manager.predict(self.signature, self.normal[13:17])
+        info = manager.get_model(self.signature)
+        self.assertEqual(info.dataset_samples, 10)
+        self.assertEqual(info.dataset_evicted, 7)
+        self.assertEqual(info.pending_training_samples, 4)
+        v4 = manager.readapt(self.signature)
+        self.assertEqual(v4.version, 4)
+        payload = joblib.load(self.artifact_path(manager, 4))
+        self.assertEqual(payload["training_samples"], 10)
+        self.assertEqual(payload["history_base_index"], 7)
+        np.testing.assert_allclose(payload["history"], self.normal[7:17])
+
+    def test_training_phase_capacity_persists_base_index_across_restart(self) -> None:
+        manager = self.manager(
+            config=ModelConfig(dataset_capacity=6, random_state=7)
+        )
+        first = manager.observe(self.signature, self.normal[:4])
+        second = manager.observe(self.signature, self.normal[4:8])
+        self.assertEqual(
+            second.sample_ids,
+            tuple(
+                f"train:{second.sample_ids[0].split(':')[1]}:{index}"
+                for index in range(4, 8)
+            ),
+        )
+        info = manager.get_model(self.signature)
+        self.assertEqual(info.training_samples, 6)
+        self.assertEqual(info.dataset_samples, 6)
+        self.assertEqual(info.dataset_evicted, 2)
+
+        restarted = self.restart(manager)
+        info = restarted.get_model(self.signature)
+        self.assertEqual(info.training_samples, 6)
+        self.assertEqual(info.dataset_evicted, 2)
+        third = restarted.observe(self.signature, self.normal[8:9])
+        self.assertTrue(third.sample_ids[0].endswith(":8"))
+        info = restarted.get_model(self.signature)
+        self.assertEqual(info.training_samples, 6)
+        self.assertEqual(info.dataset_evicted, 3)
+
+        restarted.promote(self.signature)
+        payload = joblib.load(self.artifact_path(restarted, 1))
+        self.assertEqual(payload["training_samples"], 6)
+        self.assertEqual(payload["history_base_index"], 3)
+        np.testing.assert_allclose(payload["history"], self.normal[3:9])
+        with self.assertRaises(UnknownSampleError):
+            restarted.fine_tune(
+                self.signature, "false_positive", sample_id=first.sample_ids[0]
+            )
+        kept = restarted.fine_tune(
+            self.signature, "false_positive", sample_id=third.sample_ids[0]
+        )
+        self.assertEqual(kept.version, 2)
+
+    def test_failed_append_after_capacity_trim_keeps_old_training_buffer(self) -> None:
+        manager = self.manager(
+            config=ModelConfig(dataset_capacity=6, random_state=7)
+        )
+        manager.observe(self.signature, self.normal[:4])
+        old_file = next((self.root / "training").glob("*.npy"))
+        with patch.object(
+            manager, "_write_registry", side_effect=StorageError("disk full")
+        ):
+            with self.assertRaises(StorageError):
+                manager.observe(self.signature, self.normal[4:8])
+        info = manager.get_model(self.signature)
+        self.assertEqual(info.training_samples, 4)
+        self.assertEqual(info.dataset_evicted, 0)
+        self.assertEqual(
+            [path.name for path in (self.root / "training").glob("*.npy")],
+            [old_file.name],
+        )
+
+        restarted = self.restart(manager)
+        info = restarted.get_model(self.signature)
+        self.assertEqual(info.training_samples, 4)
+        self.assertEqual(info.dataset_evicted, 0)
+        accepted = restarted.observe(self.signature, self.normal[4:8])
+        self.assertEqual(accepted.total_samples, 6)
+        self.assertEqual(restarted.get_model(self.signature).dataset_evicted, 2)
+        restarted.promote(self.signature)
+        payload = joblib.load(self.artifact_path(restarted, 1))
+        np.testing.assert_allclose(payload["history"], self.normal[2:8])
+        self.assertEqual(payload["history_base_index"], 2)
+
+    def test_fallback_restores_training_dataset_snapshot_before_readapt(self) -> None:
+        manager = self.make_active()
+        v1_threshold = manager.get_model(self.signature).threshold
+        runtime = self.rng.normal(loc=2.0, scale=0.3, size=(12, 4))
+        manager.predict(self.signature, runtime)
+        v2 = manager.readapt(self.signature)
+        self.assertEqual(v2.version, 2)
+        self.assertEqual(
+            joblib.load(self.artifact_path(manager, 2))["training_samples"], 172
+        )
+
+        manager.fallback(self.signature, 1)
+        info = manager.get_model(self.signature)
+        self.assertEqual(info.dataset_samples, 160)
+        self.assertEqual(info.dataset_evicted, 0)
+        self.assertEqual(info.pending_training_samples, 0)
+        v3 = manager.readapt(self.signature)
+        self.assertEqual(v3.version, 3)
+        payload = joblib.load(self.artifact_path(manager, 3))
+        self.assertEqual(payload["training_samples"], 160)
+        self.assertEqual(payload["history_base_index"], 0)
+        # 同配置、同数据、同随机种子的重训得到与 v1 相同的阈值。
+        self.assertAlmostEqual(v3.threshold, v1_threshold or 0.0, places=12)
+
+    def test_corrupt_dataset_file_falls_back_to_active_artifact_history(self) -> None:
+        manager = self.make_active()
+        manager.predict(self.signature, self.rng.normal(size=(5, 4)))
+        dataset_path = next((self.root / "datasets").glob("*.npz"))
+        self.assertEqual(manager.get_model(self.signature).dataset_samples, 165)
+        manager.close()
+        dataset_path.write_bytes(b"not a valid npz file")
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            restarted = self.manager()
+        self.assertTrue(any(issubclass(w.category, RuntimeWarning) for w in caught))
+        info = restarted.get_model(self.signature)
+        self.assertEqual(info.active_version, 1)
+        self.assertEqual(info.dataset_samples, 160)
+        self.assertEqual(info.pending_training_samples, 0)
+        v2 = restarted.readapt(self.signature)
+        self.assertEqual(v2.version, 2)
+        self.assertEqual(
+            joblib.load(self.artifact_path(restarted, 2))["training_samples"], 160
+        )
+
+    def test_prediction_survives_dataset_write_failure_with_flag(self) -> None:
+        manager = self.make_active()
+        with patch.object(
+            manager,
+            "_write_dataset_locked",
+            side_effect=OSError("disk full"),
+        ):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                batch = manager.predict(self.signature, self.normal[:3])
+        self.assertIsInstance(batch, PredictionBatch)
+        self.assertFalse(batch.training_saved)
+        self.assertEqual(batch.sample_count, 3)
+        self.assertTrue(all(np.isfinite(item.anomaly_score) for item in batch.predictions))
+        self.assertTrue(any(issubclass(w.category, RuntimeWarning) for w in caught))
+        info = manager.get_model(self.signature)
+        self.assertEqual(info.dataset_samples, 160)
+        self.assertEqual(info.pending_training_samples, 0)
+
+        retried = manager.predict(self.signature, self.normal[:1])
+        self.assertTrue(retried.training_saved)
+        self.assertEqual(manager.get_model(self.signature).dataset_samples, 161)
+
+    def test_readapt_rescores_legacy_feedback_events_without_features(self) -> None:
+        manager = self.make_active(report_error=True)
+        batch = manager.predict(self.signature, self.normal[:2])
+        record = batch.predictions[0]
+        kind = "false_positive" if record.is_anomaly else "false_negative"
+        manager.fine_tune(self.signature, kind, sample_id=record.sample_id)
+        v2_path = self.artifact_path(manager, 2)
+        manager.close()
+
+        raw_payload = joblib.load(v2_path)
+        self.assertIn("features", raw_payload["feedback_events"][0])
+        raw_payload["feedback_events"][0].pop("features")
+        joblib.dump(raw_payload, v2_path)
+
+        restarted = self.manager()
+        v3 = restarted.readapt(self.signature)
+        self.assertEqual(v3.version, 3)
+        payload = joblib.load(self.artifact_path(restarted, 3))
+        event = payload["feedback_events"][0]
+        self.assertIn("features", event)
+        rescored = float(
+            -payload["model"].score_samples(event["features"].reshape(1, -1))[0]
+        )
+        self.assertAlmostEqual(event["anomaly_score"], rescored, places=12)
 
 
 if __name__ == "__main__":

@@ -46,6 +46,22 @@ class PreparedProfile:
             )
         return rng.choice(self.anomaly_samples)
 
+    @property
+    def has_annotations(self) -> bool:
+        """Whether the coarse dataset carries any known ``0``/``1`` labels.
+
+        Unlabelled reference profiles (all labels blank) return ``False`` and
+        are served by the random anomaly generator instead of a source window.
+        Known labels that never form a complete anomaly window still count as
+        annotated; ``choose_anomaly`` then fails explicitly rather than
+        silently substituting synthetic data.
+        """
+
+        return any(
+            int(run.label_counts.get("0", 0)) + int(run.label_counts.get("1", 0)) > 0
+            for run in self.profile.runs
+        )
+
     def summary(self) -> dict[str, object]:
         return {
             "profile_id": self.profile.profile_id,
@@ -68,7 +84,9 @@ class PreparedProfile:
             "scaler": self.schema.scaler,
             "baseline_windows": self.schema.baseline_windows,
             "anomaly_windows": self.schema.anomaly_windows,
+            "has_annotations": self.has_annotations,
             "synthetic_anomaly_available": not self.anomaly_samples,
+            "random_anomaly_available": not self.anomaly_samples and not self.has_annotations,
         }
 
 

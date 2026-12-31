@@ -149,7 +149,7 @@ try {
   let alertOrderId;
   let manualOrderId;
 
-  await step("real model predictions create health, alert and linked work order through the UI", async () => {
+  await step("real predictions create an alert; quick misjudgment feedback and linked work order work", async () => {
     const started = await apiCall("POST", "/api/acquisition/interval", { seconds: 0.05 });
     assert.equal(started.interval_seconds, 0.05);
     const firstEvent = (await apiCall("POST", "/api/acquisition/start", { profile_id: "lab_circulation_loop_skab", signature: SIG })).event;
@@ -175,6 +175,9 @@ try {
     assert.ok(alert, "real anomalous predictions did not generate an alert");
     alertId = alert.id;
     assert.equal(alert.responsible_employee_id, TECH_ID, "auto assignment should use the roster");
+    assert.equal(alert.model_feedback?.available, true, "alert should expose a model feedback sample");
+    const feedbackSampleId = alert.model_feedback.sample_id;
+    const modelBefore = await apiCall("GET", `/api/models/detail?signature=${encodeURIComponent(SIG)}`);
     await page.locator("#wo-tabs [data-wo-tab='health']").click();
     await page.waitForSelector(".health-card");
     assert.match(await page.locator(".health-card").filter({ hasText: SIG }).innerText(), /健康|需关注|较差|危急/);
@@ -184,6 +187,36 @@ try {
     const alertCard = page.locator(".alert-card").filter({ hasText: alertId });
     assert.match(await alertCard.innerText(), /待处理|已确认/);
     await shot("14-workorders-alerts.png", { fullPage: true });
+    await clearToasts();
+    const feedbackButton = alertCard.locator("[data-alert-model-feedback]");
+    assert.equal(await feedbackButton.isEnabled(), true);
+    await feedbackButton.click();
+    await page.waitForSelector(".modal-overlay");
+    assert.match(
+      await dialog().locator(".modal-body").innerText(),
+      /真实正常、模型误报异常/,
+    );
+    await dialogConfirm();
+    await noOverlay();
+    await waitToast("正常值报错");
+    await poll(
+      async () => {
+        const detail = await apiCall(
+          "GET",
+          `/api/models/detail?signature=${encodeURIComponent(SIG)}`,
+        );
+        return detail.model.active_version === modelBefore.model.active_version + 1;
+      },
+      { label: "alert quick feedback version" },
+    );
+    const modelAfter = await apiCall("GET", `/api/models/detail?signature=${encodeURIComponent(SIG)}`);
+    assert.equal(modelAfter.model.feedback_count, 1);
+    assert.equal(modelAfter.artifacts.find((item) => item.version === 2)?.feedback_count, 1);
+    assert.equal(
+      alert.model_feedback.sample_id,
+      feedbackSampleId,
+      "alert quick feedback must use the sample reference from the alert",
+    );
     await clearToasts();
     if (await alertCard.locator("[data-alert-action='ack']").count()) {
       await alertCard.locator("[data-alert-action='ack']").click();

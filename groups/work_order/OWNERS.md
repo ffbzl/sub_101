@@ -10,7 +10,7 @@
 
 常规写入仅限 `groups/work_order/**`。本组**不**在共享根目录创建任何通用项目文件，也**不**修改：
 
-- `groups/model_layer/**`（模型层小组，0.1.1）
+- `groups/model_layer/**`（模型层小组，0.3.0）
 - `groups/data_acquisition/**`（数据获取小组，0.1.0）
 - `groups/frontend/**`、根目录 `LabMonitor.exe`（前端小组）
 - 根目录 `选题.docx`、各 `*设计要求.txt`、`.gitattributes`、`ASSET_MANAGEMENT_FOR_LLM.md`
@@ -43,7 +43,7 @@
 
 ## 依赖方式（只读）
 
-- 模型层 `0.1.1`：状态读取只用公开 `ModelManager.list_models()` 的结果字段（`ModelInfo.to_dict()` 形状）；可直接同进程包装，或由前端/宿主通过自定义 `ModelStateSource` 转发；不修改模型层。
+- 模型层 `0.3.0`：状态读取只用公开 `ModelManager.list_models()` 的结果字段（`ModelInfo.to_dict()` 形状）；可直接同进程包装，或由前端/宿主通过自定义 `ModelStateSource` 转发；不修改模型层。
 - 数据获取 `0.1.0`：只解析公开 `SampleEvent.to_dict()` 与 `history()` 结果；可由宿主推送事件、`sync_from_acquisition(AcquisitionEngine|ControlClient 形状)` 拉取；不调用 `/dev/promote`，不新建引擎。
 - 前端 `0.1.0`：对齐既有角色代码、`Actor` 四字段（与 `User.to_actor()` 同形）和“维修人员不见训练中模型”的可见性；不修改前端任何源码/页面/API；后续由前端接入本模块的公开方法与建议路由。
 

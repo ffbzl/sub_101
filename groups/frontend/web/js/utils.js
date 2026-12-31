@@ -158,6 +158,7 @@ export function provenanceLabel(provenance) {
     {
       normal_pool: "基线正常池",
       source_anomaly: "源标注异常窗",
+      random_generated_anomaly: "随机生成异常数据",
       synthetic_feature_shift: "合成特征扰动",
     }[provenance] || provenance || "—"
   );

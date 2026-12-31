@@ -2,7 +2,7 @@
 
 - **日期**：2026-12-28
 - **范围**：`groups/work_order/**`（本组唯一资产）
-- **基线只读依赖**：`groups/model_layer` 0.1.1；`groups/data_acquisition` 0.1.0；`groups/frontend` 0.1.0（文档阅读与契约对齐，未修改）
+- **基线只读依赖**：`groups/model_layer` 0.3.0（2026-12-31 复跑）；`groups/data_acquisition` 0.1.0；`groups/frontend` 0.5.0（文档阅读与契约对齐，未修改）
 - **环境**：Windows；Python 3.12.2；scikit-learn 1.9.1；numpy 2.5.5；joblib 1.6.0
 - **审计结论**：`passed_with_declared_limits`（见第 6 节）
 
@@ -65,7 +65,7 @@
 - 结果：**Ran 24 tests in ~5.7s — OK**（2026-12-28）。
 - `tests/test_policy.py`：7 项（告警半开边界、scale floor、严重度边界/单调饱和、健康衰减窗口/恢复/截断/冷启动、分档边界、非法输入/策略校验、权限矩阵）。
 - `tests/test_service.py`：16 项（摄入→健康/告警/累计/升级/去重、训练/失败/畸形事件忽略、sync 两种形状与错误、手工工单全生命周期+权限+历史+记录+备件+DTO 拷贝隔离、claim/cancel/overdue、告警确认/分派/忽略/解决及转单-取消-重转-验收-告警解决循环、名册自动分派/负载/停用约束、自定义策略与 3 条窗口、模型可见性/stale/未登记/缺失/映射源/错误源、重启持久化/损坏不覆盖、落盘失败候选回滚与进行中改派清空受理时间、通知独立已读/受众隔离、统计计数/MTTR/响应/备件、80 并发摄入、非法输入不落盘）。
-- `tests/test_integration.py`：1 项真实联动，使用 `TemporaryDirectory`、真实 `ModelManager`/`AcquisitionEngine`/`DatasetCatalog`/`ModelLayerPort`；断言 `model_layer.__version__ == "0.1.1"`、`data_acquisition.__version__ == "0.1.0"`；流程见 3.2。
+- `tests/test_integration.py`：1 项真实联动，使用 `TemporaryDirectory`、真实 `ModelManager`/`AcquisitionEngine`/`DatasetCatalog`/`ModelLayerPort`；断言 `model_layer.__version__ == "0.3.0"`、`data_acquisition.__version__ == "0.1.0"`；流程见 3.2。
 
 另以独立脚本做真实链路烟雾验证：
 

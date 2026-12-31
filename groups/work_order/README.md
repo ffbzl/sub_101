@@ -244,7 +244,7 @@ groups/work_order/
 ├─ tests/
 │  ├─ test_policy.py     # 公式、边界、配置校验、权限矩阵（7）
 │  ├─ test_service.py    # 摄入/告警/工单/人员/通知/持久化/并发/统计（16）
-│  └─ test_integration.py# 真实 model_layer 0.1.1 + data_acquisition 0.1.0（1）
+│  └─ test_integration.py# 真实 model_layer 0.3.0 + data_acquisition 0.1.0（1）
 └─ docs/
    ├─ INTEGRATION.md     # 给前端/其他小组的契约、错误码、建议路由、验收清单
    └─ SELF_AUDIT.md      # 需求追踪、边界、验证证据、残留风险
@@ -258,7 +258,7 @@ groups/work_order/
 & 'C:\Users\ffbzl\miniconda3\python.exe' -X utf8 -m unittest discover -s tests -v
 ```
 
-2026-12-28 最近一次结果：**24 tests passed**（约 5.7 s），其中真实模型层 + 数据获取层联动用例验证了训练事件忽略、转正后健康度可用、告警生成、一键转单、再适应后健康度失效与 v2 新基准恢复。环境：Python 3.12.2、scikit-learn 1.9.1、numpy 2.5.5、`model_layer` 0.1.1、`data_acquisition` 0.1.0。
+2026-12-31 最近一次结果：**24 tests passed**（约 6.3 s；模型层升级 0.3.0 后复跑），其中真实模型层 + 数据获取层联动用例验证了训练事件忽略、转正后健康度可用、告警生成、一键转单、再适应重训后健康度失效与 v2 新基准恢复。环境：Python 3.12.2、scikit-learn 1.9.1、numpy 2.5.5、`model_layer` 0.3.0、`data_acquisition` 0.1.0。
 
 ## 10. 已知限制
 

@@ -12,7 +12,10 @@ function feedbackButton(action, label, event, sampleId, extraClass = "", title =
   const anomaly = prediction
     ? ` data-is-anomaly="${prediction.is_anomaly === true ? "true" : "false"}"`
     : "";
-  return `<button type="button" class="btn btn-sm model-feedback-button ${extraClass}" data-model-feedback="${action}" data-signature="${escapeHtml(event.signature)}" data-sample-id="${escapeHtml(sampleId)}"${score}${anomaly} title="${escapeHtml(title)}">${escapeHtml(label)}</button>`;
+  const sample = sampleId
+    ? ` data-sample-id="${escapeHtml(sampleId)}"`
+    : "";
+  return `<button type="button" class="btn btn-sm model-feedback-button ${extraClass}" data-model-feedback="${action}" data-signature="${escapeHtml(event.signature)}"${sample}${score}${anomaly} title="${escapeHtml(title)}">${escapeHtml(label)}</button>`;
 }
 
 /**
@@ -27,24 +30,18 @@ export function modelFeedbackActions(
   const groups = [];
 
   if (event.outcome_kind === "training" && canTrainingAnomaly) {
-    const sampleIds = Array.isArray(event.outcome?.sample_ids)
-      ? event.outcome.sample_ids.filter((item) => typeof item === "string" && item)
-      : [];
-    if (sampleIds.length) {
-      const buttons = sampleIds.map((sampleId, index) =>
-        feedbackButton(
-          "training_error",
-          sampleIds.length > 1 ? `手动报错 #${index + 1}` : "手动报错",
-          event,
-          sampleId,
-          "btn-secondary",
-          "将该训练样本标记为真实异常，供转正时进行阈值校准",
-        ),
-      );
-      groups.push(
-        `<div class="model-feedback-group" data-feedback-group="training">${buttons.join("")}</div>`,
-      );
-    }
+    // 训练期报错是模型级声明：一个训练事件只提供一个入口，不选择具体样本。
+    const reported = event.outcome?.dataset_has_anomalies === true;
+    groups.push(
+      `<div class="model-feedback-group" data-feedback-group="training">${feedbackButton(
+        "training_error",
+        reported ? "已报告训练期异常" : "报告训练期异常",
+        event,
+        "",
+        "btn-secondary",
+        "报告训练期设备出现异常：不标记具体异常样本，转正拟合将按训练数据含异常值处理",
+      )}</div>`,
+    );
   }
 
   if (event.outcome_kind === "prediction" && canFineTune) {
@@ -102,12 +99,12 @@ function dialogFor(action, signature, button) {
 
   if (action === "training_error") {
     return {
-      title: "标记训练异常样本",
-      eyebrow: "TRAINING ERROR · MANUAL LABEL",
-      confirmLabel: "标记为异常样本",
-      body: `${signatureBlock("样本引用来自模型训练回执，按原样回传，不会改写原始特征。")}
-        <p class="dialog-text">该样本会加入训练异常标签；模型转正时仍在全部样本上拟合森林，并将初始阈值校准到使这些手动异常样本判为异常。后续显式预测反馈仍可调整阈值。</p>
-        <div class="callout callout-warning"><span class="callout-icon">${icon("alert", { size: 16 })}</span><div><span>仅训练期可用；不会暂停或重置 24 小时自动转正期限。重复声明同一条样本是幂等的。</span></div></div>`,
+      title: "报告训练期设备异常",
+      eyebrow: "TRAINING ERROR · MODEL-LEVEL REPORT",
+      confirmLabel: "报告训练期异常",
+      body: `${signatureBlock("这是模型级的训练数据假设声明，不选择、不标记任何具体异常样本。")}
+        <p class="dialog-text">报告后，模型转正拟合将基于“训练例中有异常值”：仍用全部训练样本拟合孤立森林，并按配置的污染率以历史分数高分位计算初始阈值。未报告时，转正拟合基于“训练例为纯正常值”，阈值严格高于全部训练样本分数。</p>
+        <div class="callout callout-warning"><span class="callout-icon">${icon("alert", { size: 16 })}</span><div><span>仅训练期可用；不会追加或改写训练样本，不会暂停或重置 24 小时自动转正期限。重复报告是幂等的。</span></div></div>`,
     };
   }
 
@@ -140,7 +137,7 @@ function friendlyFeedbackError(error) {
     unknown_sample_error: "该样本已超出近期反馈窗口或不属于当前模型，请对新产生的预测重新反馈。",
     feedback_store_error: "近期预测反馈查找表不可用；预测结果仍然有效，请联系管理员检查模型存储。",
     model_not_active_error: "模型当前不在运行中状态，无法提交预测反馈。",
-    model_not_training_error: "模型已不在训练期（可能已自动转正），不能再声明训练异常；请改用预测反馈。",
+    model_not_training_error: "模型已不在训练期（可能已自动转正），不能再报告训练期异常；请改用预测反馈。",
   };
   const message = error?.code ? messages[error.code] : "";
   return message ? new Error(message) : error;
@@ -153,7 +150,8 @@ export async function handleModelFeedbackClick(event, ctx, { onChanged } = {}) {
   const action = button.dataset.modelFeedback;
   const signature = button.dataset.signature || "";
   const sampleId = button.dataset.sampleId || "";
-  if (!FEEDBACK_ACTIONS.has(action) || !signature || !sampleId) return true;
+  if (!FEEDBACK_ACTIONS.has(action) || !signature) return true;
+  if (action !== "training_error" && !sampleId) return true;
   const dialog = dialogFor(action, signature, button);
   await actionDialog({
     ...dialog,
@@ -162,16 +160,17 @@ export async function handleModelFeedbackClick(event, ctx, { onChanged } = {}) {
         const endpoint = action === "training_error" ? "/api/models/training-errors" : "/api/models/fine-tune";
         const body =
           action === "training_error"
-            ? { signature, sample_id: sampleId }
+            ? { signature }
             : { signature, feedback_type: action, sample_id: sampleId };
         const response = await api(endpoint, { method: "POST", body, csrf: true });
         const result = response.result || {};
         if (action === "training_error") {
+          const newlyReported = result.newly_reported === true || result.newly_labeled === true;
           toast(
-            result.newly_labeled
-              ? `已标记训练异常；当前共 ${result.training_anomaly_count ?? "—"} 条异常标签`
-              : "该训练样本此前已标记为异常（幂等）",
-            result.newly_labeled ? "success" : "info",
+            newlyReported
+              ? "已报告训练期异常：转正拟合将按训练样本含异常值处理"
+              : "此前已报告训练期异常（幂等）；转正拟合仍按训练样本含异常值处理",
+            newlyReported ? "success" : "info",
           );
         } else {
           const label = action === "false_positive" ? "正常值报错" : "异常漏报";

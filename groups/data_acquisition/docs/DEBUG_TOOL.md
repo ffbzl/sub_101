@@ -99,7 +99,7 @@
 - **立刻**调用一次模型，不等待 `interval`、不重置正常流的下次到期、即使服务暂停也生效。
 - 对 `lab_batch_distillation` / `lab_circulation_loop_skab`：从预保存的**完整源异常标签窗**随机抽一条，`provenance=source_anomaly`、`source_label=1`。
 - 对两台 `lab_ult_freezer_*`：从粗快照中**全部标签为 1 的派生温升/越界窗**随机抽一条（`rtd>-60°C` 规则见 [DATASET_SOURCES.md](DATASET_SOURCES.md) 第 6 节），同样是 `provenance=source_anomaly`、`source_label=1`；但它不是维修报告故障金标准，`alarm` 字段只是冷柜自身报警计数。`fit_ok` 不进入模型特征。
-- 对 `general_hydraulic_test_rig`：源数据无二值异常池，从参考基线窗生成合成偏移（默认 ±6.8..9.2 个稳健标准化单位，随机约一半特征），`provenance=synthetic_feature_shift`、`source_label=null`。不把它声称为真实故障。
+- 对 `general_hydraulic_test_rig`：源数据无二值异常池，由随机生成器从参考基线窗生成一份异常数据（每个特征施加随机符号的 ±6.8..9.2 稳健标准化单位偏移），`provenance=random_generated_anomaly`、`source_label=null`。独立脚本 `scripts/generate_random_anomaly.py` 复用同一实现（`--seed` 可复现），不把它声称为真实故障。
 - 输出事件包含源窗口（`source_run/window_start/window_end`）和模型原始结果：
   - training 阶段：仍为 `training`（只增加训练样本，没有预测字段）；
   - active 阶段：`prediction`，含 `model_version/artifact_id/threshold/contamination/predictions[].is_anomaly/anomaly_score`；

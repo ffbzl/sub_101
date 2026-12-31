@@ -24,7 +24,11 @@ import sklearn
 from sklearn.ensemble import IsolationForest
 from sklearn.utils.validation import check_is_fitted
 
-from .config import ModelConfig, validate_contamination
+from .config import (
+    DEFAULT_DATASET_CAPACITY,
+    ModelConfig,
+    validate_contamination,
+)
 from .entities import (
     ActivationResult,
     ArtifactInfo,
@@ -66,12 +70,21 @@ REQUIRED_SKLEARN_VERSION = "1.9.1"
 AUTO_PROMOTE_AFTER_SECONDS = 24 * 60 * 60
 DEFAULT_FEEDBACK_CAPACITY = 512
 
-_REGISTRY_SCHEMA_VERSION = 2
-_ARTIFACT_FORMAT_VERSION = 2
-_SUPPORTED_REGISTRY_SCHEMA_VERSIONS = frozenset({1, _REGISTRY_SCHEMA_VERSION})
-_SUPPORTED_ARTIFACT_FORMAT_VERSIONS = frozenset({1, _ARTIFACT_FORMAT_VERSION})
+_REGISTRY_SCHEMA_VERSION = 4
+_ARTIFACT_FORMAT_VERSION = 4
+_DATASET_FORMAT_VERSION = 1
+_SUPPORTED_REGISTRY_SCHEMA_VERSIONS = frozenset(
+    {1, 2, 3, _REGISTRY_SCHEMA_VERSION}
+)
+_SUPPORTED_ARTIFACT_FORMAT_VERSIONS = frozenset(
+    {1, 2, 3, _ARTIFACT_FORMAT_VERSION}
+)
 _FEEDBACK_STORE_FORMAT_VERSION = 1
 _ARTIFACT_FILE_PATTERN = re.compile(r"^v([1-9][0-9]*)\.joblib$")
+
+_FIT_MODE_PURE_NORMAL = "pure_normal"
+_FIT_MODE_CONTAINS_ANOMALIES = "contains_anomalies"
+_FIT_MODES = frozenset({_FIT_MODE_PURE_NORMAL, _FIT_MODE_CONTAINS_ANOMALIES})
 
 # 进程级路径占用表：避免同进程内两个实例各自持有旧快照并相互覆盖 registry。
 # 仅防同进程；跨进程唯一写者仍由部署层保证。弱引用使实例在释放/GC 后自动释放路径。
@@ -266,6 +279,27 @@ def _atomic_write_npy(path: Path, array: np.ndarray) -> None:
         raise
 
 
+def _atomic_write_npz(path: Path, arrays: Mapping[str, np.ndarray]) -> None:
+    """把若干数组写入单个 npz（无压缩、不可 pickle），先写临时文件再替换。"""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(
+        dir=os.fspath(path.parent), prefix=f".{path.name}.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            np.savez(handle, **arrays)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_name, path)
+    except BaseException:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
+
+
 @dataclass(slots=True)
 class _RegistryEntry:
     signature: str
@@ -275,7 +309,7 @@ class _RegistryEntry:
     active_version: int | None
     config: ModelConfig
     training_samples: int
-    training_anomaly_indices: list[int]
+    training_base_index: int
     dataset_has_anomalies: bool
     auto_promote_at: str
     committed_versions: list[int]
@@ -291,7 +325,7 @@ class _RegistryEntry:
             "active_version": self.active_version,
             "config": self.config.to_dict(),
             "training_samples": self.training_samples,
-            "training_anomaly_indices": list(self.training_anomaly_indices),
+            "training_base_index": self.training_base_index,
             "dataset_has_anomalies": self.dataset_has_anomalies,
             "auto_promote_at": self.auto_promote_at,
             "committed_versions": list(self.committed_versions),
@@ -348,6 +382,16 @@ class _RegistryEntry:
             or training_samples < 0
         ):
             raise RegistryError(f"设备-模型表项 {signature!r} 的 training_samples 非法。")
+        raw_training_base = raw.get("training_base_index", 0)
+        if (
+            isinstance(raw_training_base, bool)
+            or not isinstance(raw_training_base, int)
+            or raw_training_base < 0
+        ):
+            raise RegistryError(
+                f"设备-模型表项 {signature!r} 的 training_base_index 非法。"
+            )
+        training_base_index = int(raw_training_base)
         raw_committed = raw["committed_versions"]
         if not isinstance(raw_committed, list) or any(
             not _is_positive_int(item) for item in raw_committed
@@ -362,6 +406,8 @@ class _RegistryEntry:
             raise RegistryError(
                 f"设备-模型表项 {signature!r} 的 next_version 未大于已提交版本号。"
             )
+        # schema 1/2 可能带有逐样本训练异常下标。新语义不保存具体异常样本：
+        # 旧数据只在载入时折算成模型级“训练期已报告异常”标记，之后写回 schema 3。
         raw_anomaly_indices = raw.get("training_anomaly_indices", [])
         if not isinstance(raw_anomaly_indices, list) or any(
             isinstance(item, bool)
@@ -372,22 +418,13 @@ class _RegistryEntry:
             raise RegistryError(
                 f"设备-模型表项 {signature!r} 的 training_anomaly_indices 非法。"
             )
-        training_anomaly_indices = [int(item) for item in raw_anomaly_indices]
-        if len(training_anomaly_indices) != len(set(training_anomaly_indices)):
-            raise RegistryError(
-                f"设备-模型表项 {signature!r} 的 training_anomaly_indices 不能重复。"
-            )
-        dataset_has_anomalies = raw.get(
-            "dataset_has_anomalies", bool(training_anomaly_indices)
-        )
+        dataset_has_anomalies = raw.get("dataset_has_anomalies", False)
         if not isinstance(dataset_has_anomalies, bool):
             raise RegistryError(
                 f"设备-模型表项 {signature!r} 的 dataset_has_anomalies 非布尔值。"
             )
-        if training_anomaly_indices and not dataset_has_anomalies:
-            raise RegistryError(
-                f"设备-模型表项 {signature!r} 有异常样本标签但 dataset_has_anomalies 为 false。"
-            )
+        if raw_anomaly_indices:
+            dataset_has_anomalies = True
         if status is ModelStatus.ACTIVE:
             if active_version is None or feature_dim is None:
                 raise RegistryError(
@@ -399,17 +436,14 @@ class _RegistryEntry:
                 )
             if training_samples != 0:
                 raise RegistryError(f"已激活模型 {signature!r} 的 training_samples 应为 0。")
+            if training_base_index != 0:
+                raise RegistryError(
+                    f"已激活模型 {signature!r} 的 training_base_index 应为 0。"
+                )
         elif active_version is not None:
             raise RegistryError(f"训练中模型 {signature!r} 不应具有 active_version。")
         elif committed_versions:
             raise RegistryError(f"训练中模型 {signature!r} 不应具有已提交成果。")
-        if status is ModelStatus.TRAINING and any(
-            index >= training_samples for index in training_anomaly_indices
-        ):
-            raise RegistryError(
-                f"训练中模型 {signature!r} 的异常样本索引超出已提交训练样本范围。"
-            )
-
         try:
             config = ModelConfig.from_dict(raw["config"])
         except InvalidConfigError as exc:
@@ -446,7 +480,7 @@ class _RegistryEntry:
             active_version=None if active_version is None else int(active_version),
             config=config,
             training_samples=int(training_samples),
-            training_anomaly_indices=training_anomaly_indices,
+            training_base_index=training_base_index,
             dataset_has_anomalies=dataset_has_anomalies,
             auto_promote_at=auto_promote_at,
             committed_versions=committed_versions,
@@ -462,6 +496,27 @@ class _FeedbackStore:
     generation: str
     next_seq: int
     records: dict[str, dict[str, Any]]
+
+
+@dataclass(slots=True)
+class _DatasetState:
+    """激活模型的滑动训练数据集：样本矩阵、首行全局序号、对应成果版本。"""
+
+    samples: np.ndarray
+    base_index: int
+    artifact_version: int = 0
+
+    @property
+    def sample_count(self) -> int:
+        return int(self.samples.shape[0])
+
+    @property
+    def next_index(self) -> int:
+        return int(self.base_index) + self.sample_count
+
+
+class _DatasetVersionReset(Exception):
+    """训练集文件对应旧激活版本，但启动时已按规则切换到另一成果。"""
 
 
 def _check_sklearn_version() -> None:
@@ -490,29 +545,24 @@ def _calculate_threshold(
     history: np.ndarray,
     contamination: float,
     *,
-    history_anomaly_mask: np.ndarray | None = None,
+    fit_mode: str,
     feedback_events: Sequence[Mapping[str, Any]] = (),
 ) -> float:
+    """按拟合假设计算阈值，再顺序重放显式预测反馈约束。
+
+    - ``pure_normal``：训练例视为纯正常值，阈值必须严格高于全部训练样本
+      的分数（``nextafter(max(scores), +inf)``），因此训练样本全部判常；
+    - ``contains_anomalies``：训练例中已知存在异常值，按配置的污染率取历史
+      分数的高分位作为基线，允许约 ``contamination`` 比例的训练样本判异。
+    """
+
+    if fit_mode not in _FIT_MODES:
+        raise ModelFitError(f"未知的拟合假设：{fit_mode!r}。")
     scores = _model_scores(model, history)
-    if history_anomaly_mask is None:
-        anomaly_mask = np.zeros(scores.shape[0], dtype=bool)
+    if fit_mode == _FIT_MODE_PURE_NORMAL:
+        threshold = float(np.nextafter(np.max(scores), np.inf))
     else:
-        anomaly_mask = np.asarray(history_anomaly_mask, dtype=bool)
-        if anomaly_mask.shape != scores.shape:
-            raise ModelFitError("历史异常标签掩码与历史样本数量不一致。")
-    normal_scores = scores[~anomaly_mask]
-    if normal_scores.size == 0:
-        # 极端情况下全部训练样本都被手动标成异常，没有“正常分布”可做分位数；
-        # 退化为对全部历史分数取分位点，再按异常标签约束。
-        normal_scores = scores
-    threshold = float(np.quantile(scores, 1.0 - contamination, method="linear"))
-    if np.any(~anomaly_mask):
-        threshold = float(
-            np.quantile(normal_scores, 1.0 - contamination, method="linear")
-        )
-    for score in scores[anomaly_mask]:
-        # 训练期手动声明为异常的样本必须被判为异常（score >= threshold）。
-        threshold = min(threshold, float(score))
+        threshold = float(np.quantile(scores, 1.0 - contamination, method="linear"))
     for event in feedback_events:
         feedback_type = _coerce_feedback_type(event["feedback_type"])
         score = float(event["anomaly_score"])
@@ -538,16 +588,15 @@ def _make_artifact_payload(
     history: np.ndarray,
     threshold: float,
     contamination: float,
-    history_anomaly_mask: np.ndarray | None = None,
+    fit_mode: str,
     feedback_events: Sequence[Mapping[str, Any]] = (),
     promotion_mode: str = "manual",
+    history_base_index: int = 0,
 ) -> dict[str, Any]:
-    if history_anomaly_mask is None:
-        anomaly_mask = np.zeros(history.shape[0], dtype=bool)
-    else:
-        anomaly_mask = np.asarray(history_anomaly_mask, dtype=bool)
-        if anomaly_mask.shape != (history.shape[0],):
-            raise ModelFitError("历史异常标签掩码与历史样本数量不一致。")
+    if fit_mode not in _FIT_MODES:
+        raise ModelFitError(f"未知的拟合假设：{fit_mode!r}。")
+    # format 3 不再保存逐样本异常标签；保留全 false 掩码字段仅为兼容旧读取方。
+    anomaly_mask = np.zeros(history.shape[0], dtype=bool)
     normalized_events = [dict(event) for event in feedback_events]
     return {
         "format_version": _ARTIFACT_FORMAT_VERSION,
@@ -562,10 +611,39 @@ def _make_artifact_payload(
         "contamination": float(contamination),
         "model": model,
         "history": np.array(history, dtype=np.float64, copy=True, order="C"),
+        "history_base_index": int(history_base_index),
         "history_anomaly_mask": np.array(anomaly_mask, dtype=bool, copy=True),
         "feedback_events": normalized_events,
         "promotion_mode": promotion_mode,
+        "fit_mode": fit_mode,
     }
+
+
+def _fit_isolation_forest(
+    history: np.ndarray,
+    *,
+    config: ModelConfig,
+    fit_mode: str,
+    contamination: float,
+) -> IsolationForest:
+    """按拟合假设重新训练一棵孤立森林。"""
+
+    if fit_mode not in _FIT_MODES:
+        raise ModelFitError(f"未知的拟合假设：{fit_mode!r}。")
+    model = IsolationForest(
+        n_estimators=config.n_estimators,
+        contamination=(
+            contamination
+            if fit_mode == _FIT_MODE_CONTAINS_ANOMALIES
+            else "auto"
+        ),
+        random_state=config.random_state,
+    )
+    try:
+        model.fit(history)
+    except Exception as exc:
+        raise ModelFitError(f"孤立森林拟合失败：{exc}") from exc
+    return model
 
 
 class ModelManager:
@@ -622,11 +700,13 @@ class ModelManager:
             self._registry_path = self._root / "registry.json"
             self._artifacts_root = self._root / "artifacts"
             self._training_root = self._root / "training"
+            self._datasets_root = self._root / "datasets"
 
             self._lock = threading.RLock()
             self._entries: dict[str, _RegistryEntry] = {}
             self._runtime: dict[str, dict[str, Any]] = {}
             self._training: dict[str, np.ndarray] = {}
+            self._datasets: dict[str, _DatasetState] = {}
             self._feedback_stores: dict[str, _FeedbackStore] = {}
 
             with self._lock:
@@ -794,11 +874,13 @@ class ModelManager:
                         training_samples=int(payload["training_samples"]),
                         created_at=str(payload["created_at"]),
                         path=str(self._artifact_path(signature, version)),
-                        training_anomaly_count=int(
-                            np.asarray(payload["history_anomaly_mask"], dtype=bool).sum()
-                        ),
+                        training_anomaly_count=0,
                         feedback_count=len(payload["feedback_events"]),
                         promotion_mode=str(payload["promotion_mode"]),
+                        fit_mode=str(payload["fit_mode"]),
+                        history_base_index=int(
+                            payload.get("history_base_index", 0)
+                        ),
                     )
                 )
             return tuple(infos)
@@ -831,30 +913,28 @@ class ModelManager:
                 )
             if entry.feature_dim is None or history.shape[1] != entry.feature_dim:
                 raise RegistryError(f"模型 {signature!r} 的训练数据维度与登记信息不一致。")
-            if any(index >= history.shape[0] for index in entry.training_anomaly_indices):
-                raise RegistryError(
-                    f"模型 {signature!r} 的异常样本索引超出训练样本范围。"
-                )
-            anomaly_mask = np.zeros(history.shape[0], dtype=bool)
-            if entry.training_anomaly_indices:
-                anomaly_mask[entry.training_anomaly_indices] = True
 
             config = entry.config
-            model = IsolationForest(
-                n_estimators=config.n_estimators,
-                contamination="auto",
-                random_state=config.random_state,
+            # 管理员手动报告过训练期设备异常 -> 训练例中有异常值；否则训练例
+            # 视为纯正常值。两者只改变拟合/阈值所依据的假设，不标记任何具体样本。
+            fit_mode = (
+                _FIT_MODE_CONTAINS_ANOMALIES
+                if entry.dataset_has_anomalies
+                else _FIT_MODE_PURE_NORMAL
             )
-            try:
-                model.fit(history)
-            except Exception as exc:
-                raise ModelFitError(f"孤立森林拟合失败：{exc}") from exc
+            history_base_index = int(entry.training_base_index)
+            model = _fit_isolation_forest(
+                history,
+                config=config,
+                fit_mode=fit_mode,
+                contamination=config.contamination,
+            )
 
             threshold = _calculate_threshold(
                 model,
                 history,
                 config.contamination,
-                history_anomaly_mask=anomaly_mask,
+                fit_mode=fit_mode,
             )
             version = self._allocate_version(signature, entry)
             created_at = self._now_iso()
@@ -866,14 +946,28 @@ class ModelManager:
                 history=history,
                 threshold=threshold,
                 contamination=config.contamination,
-                history_anomaly_mask=anomaly_mask,
+                fit_mode=fit_mode,
                 promotion_mode=promotion_mode,
+                history_base_index=history_base_index,
             )
             artifact_path = self._artifact_path(signature, version)
+            dataset_state = _DatasetState(
+                samples=np.array(history, dtype=np.float64, copy=True, order="C"),
+                base_index=history_base_index,
+                artifact_version=version,
+            )
             try:
                 _atomic_write_joblib(artifact_path, payload)
             except OSError as exc:
                 raise StorageError(f"保存训练成果失败：{exc}") from exc
+            try:
+                self._write_dataset_locked(signature, dataset_state)
+            except OSError as exc:
+                try:
+                    artifact_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise StorageError(f"保存滑动训练数据集失败：{exc}") from exc
 
             old_state = (
                 entry.status,
@@ -881,6 +975,7 @@ class ModelManager:
                 entry.next_version,
                 entry.updated_at,
                 entry.training_samples,
+                entry.training_base_index,
                 list(entry.committed_versions),
             )
             entry.status = ModelStatus.ACTIVE
@@ -888,6 +983,7 @@ class ModelManager:
             entry.next_version = version + 1
             entry.updated_at = created_at
             entry.training_samples = 0
+            entry.training_base_index = 0
             entry.committed_versions.append(version)
             try:
                 self._write_registry()
@@ -898,6 +994,7 @@ class ModelManager:
                     entry.next_version,
                     entry.updated_at,
                     entry.training_samples,
+                    entry.training_base_index,
                     old_committed_versions,
                 ) = old_state
                 entry.committed_versions[:] = old_committed_versions
@@ -911,12 +1008,19 @@ class ModelManager:
                         RuntimeWarning,
                         stacklevel=2,
                     )
+                try:
+                    self._dataset_path(signature).unlink(missing_ok=True)
+                except OSError:
+                    pass
                 raise
 
             self._runtime[signature] = payload
+            self._datasets[signature] = dataset_state
             self._training.pop(signature, None)
             try:
-                self._training_path(signature).unlink(missing_ok=True)
+                self._training_path(signature, history_base_index).unlink(
+                    missing_ok=True
+                )
             except OSError:
                 pass
 
@@ -960,11 +1064,14 @@ class ModelManager:
     def readapt(
         self, signature: str, *, contamination: float | None = None
     ) -> ActivationResult:
-        """再适应：只重算并应用阈值，不重新拟合孤立森林。
+        """再适应：在最新的滑动训练数据集上重新训练并保存新版本。
 
-        - 默认沿用当前激活成果中的 contamination；
-        - 传入 ``contamination`` 时使用并保存新值；
-        - 历史校准样本来自当前激活成果（而不是任意新收到的预测样本）；
+        - 训练数据集由当前激活成果的历史快照与激活后每次 predict/process 收到的
+          运行时输入组成；超过 ``dataset_capacity`` 后先进先出淘汰最旧样本；
+        - 默认沿用当前激活成果的 ``fit_mode`` 与 contamination；
+        - 传入 ``contamination`` 时使用并保存新值，并把拟合假设切到
+          ``contains_anomalies``；
+        - 重新拟合新的孤立森林，重算阈值，并重评/重放该成果的反馈约束；
         - 每次调用都会产生一个版本号递增的新成果，旧成果保持不变。
         """
 
@@ -982,18 +1089,32 @@ class ModelManager:
                     f"模型 {signature!r} 尚未转正，不能再适应。"
                 )
             payload = self._runtime_payload_locked(signature, entry)
+            dataset = self._dataset_state_locked(signature, entry, payload)
+            history: np.ndarray = dataset.samples
             new_contamination = (
                 float(payload["contamination"]) if override is None else override
             )
-            model: IsolationForest = payload["model"]
-            history: np.ndarray = payload["history"]
-            anomaly_mask: np.ndarray = payload["history_anomaly_mask"]
-            feedback_events: list[dict[str, Any]] = payload["feedback_events"]
+            # 不传 contamination 时保持成果原有的拟合假设；显式给出污染率表示
+            # 调用方要求按该预期异常比例做分位校准（含异常值假设）。
+            fit_mode = (
+                str(payload["fit_mode"])
+                if override is None
+                else _FIT_MODE_CONTAINS_ANOMALIES
+            )
+            model = _fit_isolation_forest(
+                history,
+                config=entry.config,
+                fit_mode=fit_mode,
+                contamination=new_contamination,
+            )
+            feedback_events = self._rescore_feedback_events_locked(
+                signature, entry, payload, model
+            )
             threshold = _calculate_threshold(
                 model,
                 history,
                 new_contamination,
-                history_anomaly_mask=anomaly_mask,
+                fit_mode=fit_mode,
                 feedback_events=feedback_events,
             )
 
@@ -1007,13 +1128,14 @@ class ModelManager:
                 history=history,
                 threshold=threshold,
                 contamination=new_contamination,
-                history_anomaly_mask=anomaly_mask,
+                fit_mode=fit_mode,
                 feedback_events=feedback_events,
                 promotion_mode=(
                     "manual"
                     if payload["promotion_mode"] == "legacy"
                     else str(payload["promotion_mode"])
                 ),
+                history_base_index=dataset.base_index,
             )
             artifact_path = self._artifact_path(signature, version)
             try:
@@ -1049,6 +1171,18 @@ class ModelManager:
                 raise
 
             self._runtime[signature] = new_payload
+            dataset = self._datasets.get(signature)
+            if dataset is not None:
+                dataset.artifact_version = version
+                try:
+                    self._write_dataset_locked(signature, dataset)
+                except OSError as exc:
+                    warnings.warn(
+                        f"再适应成果提交后同步训练数据集版本标记失败（{exc}）；"
+                        "重启时会从当前成果快照重建等价的训练集。",
+                        RuntimeWarning,
+                        stacklevel=2,
+                    )
             return ActivationResult(
                 signature=signature,
                 version=version,
@@ -1085,6 +1219,20 @@ class ModelManager:
                 raise NoArtifactsError(signature)
             resolved = _select_existing_version(available, requested)
             payload = self._load_artifact(signature, resolved)
+            # 回退同时恢复该成果自己的训练集快照：之后 readapt 基于该版本的
+            # 历史样本（加上回退后新收到的运行时输入）重新训练。
+            dataset_state = _DatasetState(
+                samples=np.array(
+                    payload["history"], dtype=np.float64, copy=True, order="C"
+                ),
+                base_index=int(payload.get("history_base_index", 0)),
+                artifact_version=resolved,
+            )
+            old_dataset = self._datasets.get(signature)
+            try:
+                self._write_dataset_locked(signature, dataset_state)
+            except OSError as exc:
+                raise StorageError(f"恢复回退版本训练数据集失败：{exc}") from exc
 
             previous = entry.active_version
             old_updated = entry.updated_at
@@ -1095,8 +1243,19 @@ class ModelManager:
             except Exception:
                 entry.active_version = previous
                 entry.updated_at = old_updated
+                if old_dataset is not None:
+                    try:
+                        self._write_dataset_locked(signature, old_dataset)
+                    except OSError:
+                        pass
+                else:
+                    try:
+                        self._dataset_path(signature).unlink(missing_ok=True)
+                    except OSError:
+                        pass
                 raise
             self._runtime[signature] = payload
+            self._datasets[signature] = dataset_state
 
             return ActivationResult(
                 signature=signature,
@@ -1119,36 +1278,19 @@ class ModelManager:
         sample_id: str | None = None,
         features: Any = None,
     ) -> TrainingAnomalyResult:
-        """训练期手动报错：把样本标为异常，并将数据集视为“有异常数据集”。
+        """训练期手动报告设备异常：只设置模型级“训练例含异常值”假设。
 
-        两种定位方式（二选一）：
+        该接口不接收、不记录任何具体异常样本：不修改训练样本、不追加样本、
+        不生成逐样本标签。报告后，转正拟合按“训练例中有异常值”处理（以
+        配置的 contamination 作为预期异常比例）；未报告时按“训练例为纯
+        正常值”处理。重复报告幂等，不暂停或重置 24 小时自动转正期限。
 
-        - ``sample_id``：训练回执 ``TrainingAccepted.sample_ids`` 中的一条；
-        - ``features``：单条原始特征向量；会作为新的异常样本追加到训练集并打标。
-
-        同时给出两者时，``features`` 必须与 ``sample_id`` 指向的历史样本一致，
-        用于防止前端/调用方把 ID 与特征配错。已有标签重复声明幂等。
-        数据集级异常标记会一直保留；到期自动转正时按这些异常标签校准阈值。
+        兼容说明：``sample_id`` / ``features`` 参数仅为旧调用方保留，会被
+        完全忽略，不再校验、不参与训练或打标。
         """
 
         _validate_signature(signature)
-        if sample_id is not None and (
-            not isinstance(sample_id, str) or not sample_id.strip()
-        ):
-            raise FeedbackRequestError("sample_id 必须是非空字符串。")
-        supplied_features: np.ndarray | None = None
-        if features is not None:
-            matrix = _coerce_features(features)
-            if matrix.shape[0] != 1:
-                raise FeedbackRequestError(
-                    "declare_training_error 一次只能声明一条样本。"
-                )
-            supplied_features = matrix[0]
-        if sample_id is None and supplied_features is None:
-            raise FeedbackRequestError(
-                "declare_training_error 需要 sample_id 或 features 之一。"
-            )
-
+        _ = (sample_id, features)
         with self._lock:
             self._ensure_open_locked()
             self._auto_promote_due_locked(signature)
@@ -1158,64 +1300,24 @@ class ModelManager:
                     f"模型 {signature!r} 不是训练中状态；若模型已激活，"
                     "请改用 fine_tune(feedback_type='false_negative', ...)。"
                 )
-            if sample_id is not None:
-                index = _training_index_from_sample_id(signature, sample_id)
-                history = self._training.get(signature)
-                if (
-                    index is None
-                    or history is None
-                    or not 0 <= index < history.shape[0]
-                ):
-                    raise UnknownSampleError(sample_id)
-                stored = np.array(history[index], dtype=np.float64, copy=True)
-                if supplied_features is not None and (
-                    supplied_features.shape != stored.shape
-                    or not np.allclose(
-                        stored, supplied_features, rtol=1e-9, atol=1e-12
-                    )
-                ):
-                    raise FeedbackRequestError(
-                        "features 与 sample_id 指向的训练样本不一致。"
-                    )
-                old_indices = list(entry.training_anomaly_indices)
-                old_flag = entry.dataset_has_anomalies
-                old_updated = entry.updated_at
-                newly_labeled = index not in entry.training_anomaly_indices
-                if newly_labeled:
-                    entry.training_anomaly_indices.append(index)
-                entry.dataset_has_anomalies = True
-                entry.updated_at = self._now_iso()
-                try:
-                    self._write_registry()
-                except Exception:
-                    entry.training_anomaly_indices[:] = old_indices
-                    entry.dataset_has_anomalies = old_flag
-                    entry.updated_at = old_updated
-                    raise
-                return TrainingAnomalyResult(
-                    signature=signature,
-                    sample_id=sample_id,
-                    newly_labeled=newly_labeled,
-                    total_samples=entry.training_samples,
-                    training_anomaly_count=len(entry.training_anomaly_indices),
-                    dataset_has_anomalies=True,
-                    auto_promote_at=entry.auto_promote_at,
-                )
-
-            # 仅 features：作为额外的“带异常标签”训练样本追加并打标。
-            accepted = self._observe_locked(
-                signature,
-                supplied_features.reshape(1, -1),
-                declare_anomaly=True,
-            )
-            entry = self._require_entry_locked(signature)
+            old_flag = entry.dataset_has_anomalies
+            old_updated = entry.updated_at
+            newly_reported = not old_flag
+            entry.dataset_has_anomalies = True
+            entry.updated_at = self._now_iso()
+            try:
+                self._write_registry()
+            except Exception:
+                entry.dataset_has_anomalies = old_flag
+                entry.updated_at = old_updated
+                raise
             return TrainingAnomalyResult(
                 signature=signature,
-                sample_id=accepted.sample_ids[-1],
-                newly_labeled=True,
-                total_samples=accepted.total_samples,
-                training_anomaly_count=len(entry.training_anomaly_indices),
+                reported=True,
+                newly_reported=newly_reported,
+                total_samples=entry.training_samples,
                 dataset_has_anomalies=True,
+                fit_mode=_FIT_MODE_CONTAINS_ANOMALIES,
                 auto_promote_at=entry.auto_promote_at,
             )
 
@@ -1261,7 +1363,7 @@ class ModelManager:
             if entry.status is not ModelStatus.ACTIVE:
                 raise ModelNotActiveError(
                     f"模型 {signature!r} 尚未转正；训练期请用 "
-                    "declare_training_error() 声明异常样本。"
+                    "declare_training_error() 报告训练期设备异常。"
                 )
             payload = self._runtime_payload_locked(signature, entry)
             expected_dim = int(payload["feature_dim"])
@@ -1299,13 +1401,16 @@ class ModelManager:
                     "anomaly_score": score,
                     "sample_id": sample_id,
                     "reported_at": reported_at,
+                    "features": np.array(
+                        vector, dtype=np.float64, copy=True, order="C"
+                    ),
                 }
             )
             threshold = _calculate_threshold(
                 model,
                 payload["history"],
                 float(payload["contamination"]),
-                history_anomaly_mask=payload["history_anomaly_mask"],
+                fit_mode=str(payload["fit_mode"]),
                 feedback_events=events,
             )
 
@@ -1318,13 +1423,14 @@ class ModelManager:
                 history=payload["history"],
                 threshold=threshold,
                 contamination=float(payload["contamination"]),
-                history_anomaly_mask=payload["history_anomaly_mask"],
+                fit_mode=str(payload["fit_mode"]),
                 feedback_events=events,
                 promotion_mode=(
                     "manual"
                     if payload["promotion_mode"] == "legacy"
                     else str(payload["promotion_mode"])
                 ),
+                history_base_index=int(payload.get("history_base_index", 0)),
             )
             artifact_path = self._artifact_path(signature, version)
             try:
@@ -1336,13 +1442,10 @@ class ModelManager:
             old_next = entry.next_version
             old_updated = entry.updated_at
             old_committed_versions = list(entry.committed_versions)
-            old_dataset_has_anomalies = entry.dataset_has_anomalies
             entry.active_version = version
             entry.next_version = version + 1
             entry.updated_at = reported_at
             entry.committed_versions.append(version)
-            if normalized_type is FeedbackType.FALSE_NEGATIVE:
-                entry.dataset_has_anomalies = True
             try:
                 self._write_registry()
             except Exception:
@@ -1350,7 +1453,6 @@ class ModelManager:
                 entry.next_version = old_next
                 entry.updated_at = old_updated
                 entry.committed_versions[:] = old_committed_versions
-                entry.dataset_has_anomalies = old_dataset_has_anomalies
                 try:
                     artifact_path.unlink(missing_ok=True)
                 except OSError as cleanup_error:
@@ -1364,6 +1466,18 @@ class ModelManager:
                 raise
 
             self._runtime[signature] = new_payload
+            dataset = self._datasets.get(signature)
+            if dataset is not None:
+                dataset.artifact_version = version
+                try:
+                    self._write_dataset_locked(signature, dataset)
+                except OSError as exc:
+                    warnings.warn(
+                        f"反馈微调成果提交后同步训练数据集版本标记失败（{exc}）；"
+                        "重启时会从当前成果快照重建训练集，尚未重训的运行期样本可能不恢复。",
+                        RuntimeWarning,
+                        stacklevel=2,
+                    )
             return FineTuneResult(
                 signature=signature,
                 feedback_type=normalized_type,
@@ -1424,7 +1538,7 @@ class ModelManager:
         for signature, entry in self._entries.items():
             if entry.status is not ModelStatus.TRAINING:
                 continue
-            path = self._training_path(signature)
+            path = self._training_path(signature, entry.training_base_index)
             if not path.exists():
                 if entry.training_samples != 0:
                     raise StorageError(
@@ -1474,6 +1588,7 @@ class ModelManager:
     def _load_active_models(self) -> None:
         loaded: dict[str, dict[str, Any]] = {}
         resolved_versions: dict[str, int] = {}
+        version_reset: dict[str, bool] = {}
         for signature, entry in self._entries.items():
             if entry.status is not ModelStatus.ACTIVE:
                 continue
@@ -1493,6 +1608,7 @@ class ModelManager:
                 )
             loaded[signature] = payload
             resolved_versions[signature] = resolved
+            version_reset[signature] = resolved != target
 
         changed = False
         for signature, payload in loaded.items():
@@ -1503,6 +1619,12 @@ class ModelManager:
                 entry.updated_at = self._now_iso()
                 changed = True
             self._runtime[signature] = payload
+            self._datasets[signature] = self._load_dataset_state_locked(
+                signature,
+                entry,
+                payload,
+                expected_version_reset=version_reset.get(signature, False),
+            )
         if changed:
             self._write_registry()
 
@@ -1546,9 +1668,189 @@ class ModelManager:
     def _artifact_path(self, signature: str, version: int) -> Path:
         return self._artifact_dir(signature) / f"v{version}.joblib"
 
-    def _training_path(self, signature: str) -> Path:
+    def _training_path(self, signature: str, base_index: int = 0) -> Path:
         digest = hashlib.sha256(signature.encode("utf-8")).hexdigest()
-        return self._training_root / f"{digest}.npy"
+        if int(base_index) == 0:
+            return self._training_root / f"{digest}.npy"
+        # 开始 FIFO 淘汰后首行偏移改变，换用带代号的文件名，避免在注册表
+        # 提交前覆盖旧缓冲区；旧文件在提交成功后才清理。
+        return self._training_root / f"{digest}.b{int(base_index)}.npy"
+
+    def _dataset_path(self, signature: str) -> Path:
+        digest = hashlib.sha256(signature.encode("utf-8")).hexdigest()
+        return self._datasets_root / f"{digest}.npz"
+
+    def _write_dataset_locked(
+        self, signature: str, state: _DatasetState
+    ) -> None:
+        samples = np.ascontiguousarray(state.samples, dtype=np.float64)
+        _atomic_write_npz(
+            self._dataset_path(signature),
+            {
+                "format_version": np.array(
+                    _DATASET_FORMAT_VERSION, dtype=np.int64
+                ),
+                "samples": samples,
+                "base_index": np.array(int(state.base_index), dtype=np.int64),
+                "artifact_version": np.array(
+                    int(state.artifact_version), dtype=np.int64
+                ),
+            },
+        )
+
+    def _load_dataset_state_locked(
+        self,
+        signature: str,
+        entry: _RegistryEntry,
+        payload: Mapping[str, Any],
+        *,
+        expected_version_reset: bool = False,
+    ) -> _DatasetState:
+        """恢复激活模型的滑动训练集；缺失/损坏时退回当前成果的历史快照。"""
+
+        path = self._dataset_path(signature)
+        state: _DatasetState | None = None
+        if path.exists():
+            try:
+                with np.load(path, allow_pickle=False) as archive:
+                    keys = set(archive.files)
+                    if not {"format_version", "samples", "base_index"} <= keys:
+                        raise ValueError("缺少字段")
+                    version = np.asarray(archive["format_version"])
+                    if version.shape != () or int(version) != _DATASET_FORMAT_VERSION:
+                        raise ValueError("格式版本不受支持")
+                    samples = np.asarray(archive["samples"])
+                    base_value = np.asarray(archive["base_index"])
+                    if "artifact_version" not in keys:
+                        raise ValueError("缺少 artifact_version")
+                    artifact_value = np.asarray(archive["artifact_version"])
+                    if (
+                        base_value.shape != ()
+                        or base_value.dtype.kind not in ("i", "u")
+                        or int(base_value) < 0
+                    ):
+                        raise ValueError("base_index 非法")
+                    if (
+                        artifact_value.shape != ()
+                        or artifact_value.dtype.kind not in ("i", "u")
+                        or int(artifact_value) < 1
+                    ):
+                        raise ValueError("artifact_version 非法")
+                    if int(artifact_value) != int(payload["version"]):
+                        if expected_version_reset:
+                            raise _DatasetVersionReset()
+                        raise ValueError(
+                            "训练集对应的成果版本与当前激活版本不一致"
+                        )
+                    if (
+                        samples.ndim != 2
+                        or samples.dtype.kind not in ("i", "u", "f")
+                        or samples.shape[0] == 0
+                        or samples.shape[1] != int(payload["feature_dim"])
+                        or not np.isfinite(
+                            np.asarray(samples, dtype=np.float64)
+                        ).all()
+                    ):
+                        raise ValueError("样本矩阵非法")
+                    state = _DatasetState(
+                        samples=np.array(
+                            samples, dtype=np.float64, copy=True, order="C"
+                        ),
+                        base_index=int(base_value),
+                        artifact_version=int(artifact_value),
+                    )
+            except _DatasetVersionReset:
+                # 启动时当前成果被删、已按就近规则切换到另一版本：训练集
+                # 应随之恢复为所选成果快照，无需告警。
+                state = None
+            except Exception as exc:
+                warnings.warn(
+                    f"读取滑动训练数据集 {path} 失败（{exc}），已回退为当前成果"
+                    "保存的训练历史快照；运行期追加的样本未能恢复。",
+                    RuntimeWarning,
+                    stacklevel=3,
+                )
+                state = None
+        if state is None:
+            state = _DatasetState(
+                samples=np.array(
+                    payload["history"], dtype=np.float64, copy=True, order="C"
+                ),
+                base_index=int(payload.get("history_base_index", 0)),
+                artifact_version=int(payload["version"]),
+            )
+        capacity = entry.config.dataset_capacity
+        if state.sample_count > capacity:
+            drop = state.sample_count - capacity
+            state = _DatasetState(
+                samples=np.ascontiguousarray(state.samples[drop:]),
+                base_index=state.base_index + drop,
+                artifact_version=state.artifact_version,
+            )
+            try:
+                self._write_dataset_locked(signature, state)
+            except OSError as exc:
+                warnings.warn(
+                    f"裁剪超容量滑动训练数据集失败（{exc}）；内存中已按容量限制。",
+                    RuntimeWarning,
+                    stacklevel=3,
+                )
+        return state
+
+    def _dataset_state_locked(
+        self,
+        signature: str,
+        entry: _RegistryEntry,
+        payload: Mapping[str, Any],
+    ) -> _DatasetState:
+        state = self._datasets.get(signature)
+        if state is None:
+            state = self._load_dataset_state_locked(signature, entry, payload)
+            self._datasets[signature] = state
+        return state
+
+    def _rescore_feedback_events_locked(
+        self,
+        signature: str,
+        entry: _RegistryEntry,
+        payload: Mapping[str, Any],
+        model: IsolationForest,
+    ) -> list[dict[str, Any]]:
+        """重训后将可用样本的反馈事件按新森林重新评分。
+
+        新格式的反馈事件自带特征快照；旧事件按 sample_id 从当前数据集或
+        预测反馈查找表取回特征。都取不到时保留事件里原有的异常分数。
+        """
+
+        expected_dim = int(payload["feature_dim"])
+        events: list[dict[str, Any]] = []
+        for raw_event in payload["feedback_events"]:
+            event = dict(raw_event)
+            vector: np.ndarray | None = event.get("features")
+            if vector is None:
+                sample_id = event.get("sample_id")
+                if isinstance(sample_id, str) and sample_id:
+                    try:
+                        vector = self._lookup_sample_features_locked(
+                            signature, entry, sample_id
+                        )
+                    except (UnknownSampleError, FeedbackStoreError):
+                        vector = None
+            if vector is not None:
+                array = np.asarray(vector, dtype=np.float64)
+                if (
+                    array.ndim == 1
+                    and array.shape[0] == expected_dim
+                    and np.isfinite(array).all()
+                ):
+                    event["features"] = np.array(
+                        array, dtype=np.float64, copy=True, order="C"
+                    )
+                    event["anomaly_score"] = float(
+                        _model_scores(model, array.reshape(1, -1))[0]
+                    )
+            events.append(event)
+        return events
 
     def _feedback_path(self, signature: str) -> Path:
         digest = hashlib.sha256(signature.encode("utf-8")).hexdigest()
@@ -1700,21 +2002,25 @@ class ModelManager:
     def _lookup_sample_features_locked(
         self, signature: str, entry: _RegistryEntry, sample_id: str
     ) -> np.ndarray:
-        """按训练样本 ID（原始 history 索引）或近期预测 ID 取回特征。"""
+        """按训练样本 ID（全局序号）或近期预测 ID 取回特征。"""
 
         training_index = _training_index_from_sample_id(signature, sample_id)
         if training_index is not None:
             if entry.status is ModelStatus.TRAINING:
                 array = self._training.get(signature)
-                if array is not None and 0 <= training_index < array.shape[0]:
+                relative = training_index - entry.training_base_index
+                if array is not None and 0 <= relative < array.shape[0]:
                     return np.array(
-                        array[training_index], dtype=np.float64, copy=True
+                        array[relative], dtype=np.float64, copy=True
                     )
             else:
                 payload = self._runtime_payload_locked(signature, entry)
-                history: np.ndarray = payload["history"]
-                if 0 <= training_index < history.shape[0]:
-                    return np.array(history[training_index], dtype=np.float64, copy=True)
+                state = self._dataset_state_locked(signature, entry, payload)
+                relative = training_index - state.base_index
+                if 0 <= relative < state.sample_count:
+                    return np.array(
+                        state.samples[relative], dtype=np.float64, copy=True
+                    )
             raise UnknownSampleError(sample_id)
         store = self._load_feedback_store_locked(signature)
         record = store.records.get(sample_id)
@@ -1732,7 +2038,7 @@ class ModelManager:
         return entry
 
     def _observe_locked(
-        self, signature: str, matrix: np.ndarray, *, declare_anomaly: bool = False
+        self, signature: str, matrix: np.ndarray
     ) -> TrainingAccepted:
         entry = self._entries.get(signature)
         now_dt = self._now_dt()
@@ -1746,7 +2052,7 @@ class ModelManager:
                 active_version=None,
                 config=self._default_config,
                 training_samples=0,
-                training_anomaly_indices=[],
+                training_base_index=0,
                 dataset_has_anomalies=False,
                 auto_promote_at=_iso_utc(
                     now_dt + timedelta(seconds=AUTO_PROMOTE_AFTER_SECONDS)
@@ -1759,7 +2065,7 @@ class ModelManager:
             old_feature_dim: int | None = int(matrix.shape[1])
             old_updated_at = now
             old_training_samples = 0
-            old_anomaly_indices: list[int] = []
+            old_training_base_index = 0
             old_dataset_has_anomalies = False
             is_new = True
         else:
@@ -1790,20 +2096,34 @@ class ModelManager:
             old_feature_dim = entry.feature_dim
             old_updated_at = entry.updated_at
             old_training_samples = entry.training_samples
-            old_anomaly_indices = list(entry.training_anomaly_indices)
+            old_training_base_index = entry.training_base_index
             old_dataset_has_anomalies = entry.dataset_has_anomalies
 
-        start_index = (
+        previous_count = (
             0 if previous_array is None else int(previous_array.shape[0])
+        )
+        start_index = (
+            (0 if is_new else int(entry.training_base_index))
+            + previous_count
         )
 
         if previous_array is None or previous_array.size == 0:
             combined = matrix.copy()
         else:
             combined = np.concatenate((previous_array, matrix), axis=0)
+        capacity = int(entry.config.dataset_capacity)
+        new_base_index = old_training_base_index if not is_new else 0
+        if combined.shape[0] > capacity:
+            drop = int(combined.shape[0]) - capacity
+            combined = np.ascontiguousarray(combined[drop:])
+            new_base_index = (old_training_base_index if not is_new else 0) + drop
 
+        old_training_path = self._training_path(
+            signature, old_training_base_index
+        )
+        new_training_path = self._training_path(signature, new_base_index)
         try:
-            _atomic_write_npy(self._training_path(signature), combined)
+            _atomic_write_npy(new_training_path, combined)
         except OSError as exc:
             raise StorageError(f"保存训练样本失败：{exc}") from exc
 
@@ -1812,12 +2132,7 @@ class ModelManager:
         self._training[signature] = combined
         entry.feature_dim = int(combined.shape[1])
         entry.training_samples = int(combined.shape[0])
-        if declare_anomaly:
-            new_indices = list(
-                range(start_index, start_index + int(matrix.shape[0]))
-            )
-            entry.training_anomaly_indices.extend(new_indices)
-            entry.dataset_has_anomalies = True
+        entry.training_base_index = int(new_base_index)
         entry.updated_at = now
         try:
             self._write_registry()
@@ -1830,13 +2145,23 @@ class ModelManager:
                 entry.feature_dim = old_feature_dim
                 entry.updated_at = old_updated_at
             entry.training_samples = old_training_samples
-            entry.training_anomaly_indices[:] = old_anomaly_indices
+            entry.training_base_index = old_training_base_index
             entry.dataset_has_anomalies = old_dataset_has_anomalies
+            if new_training_path != old_training_path:
+                try:
+                    new_training_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
             # 注册表中的 training_samples 是提交标记。磁盘缓冲区可能已经写入
             # 本次样本，但启动时会只读取前 training_samples 行，未提交的尾部不会
             # 被恢复成已接收数据；下一次成功 observe 也会直接覆盖该临时状态。
             raise
 
+        if new_training_path != old_training_path:
+            try:
+                old_training_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         return TrainingAccepted(
             signature=signature,
             accepted_count=int(matrix.shape[0]),
@@ -1867,6 +2192,19 @@ class ModelManager:
                     - self._now_dt()
                 ).total_seconds(),
             )
+            dataset_samples = int(entry.training_samples)
+            dataset_evicted = int(entry.training_base_index)
+            pending_training_samples = 0
+        else:
+            state = self._datasets.get(signature)
+            dataset_samples = state.sample_count if state is not None else 0
+            dataset_evicted = state.base_index if state is not None else 0
+            pending_training_samples = 0
+            if state is not None and runtime is not None:
+                artifact_end = int(
+                    runtime.get("history_base_index", 0)
+                ) + int(runtime["training_samples"])
+                pending_training_samples = max(0, state.next_index - artifact_end)
         return ModelInfo(
             signature=signature,
             status=entry.status,
@@ -1885,13 +2223,26 @@ class ModelManager:
             auto_promote_at=entry.auto_promote_at,
             auto_promote_remaining_seconds=remaining_seconds,
             dataset_has_anomalies=entry.dataset_has_anomalies,
-            training_anomaly_count=len(entry.training_anomaly_indices),
+            training_anomaly_count=0,
             feedback_count=(
                 len(runtime["feedback_events"]) if runtime is not None else 0
             ),
             promotion_mode=(
                 str(runtime["promotion_mode"]) if runtime is not None else None
             ),
+            fit_mode=(
+                str(runtime["fit_mode"])
+                if runtime is not None
+                else (
+                    _FIT_MODE_CONTAINS_ANOMALIES
+                    if entry.dataset_has_anomalies
+                    else _FIT_MODE_PURE_NORMAL
+                )
+            ),
+            dataset_capacity=int(entry.config.dataset_capacity),
+            dataset_samples=dataset_samples,
+            dataset_evicted=dataset_evicted,
+            pending_training_samples=pending_training_samples,
         )
 
     def _allocate_version(
@@ -1944,6 +2295,26 @@ class ModelManager:
                 entry.updated_at = old_updated_at
                 raise
         self._runtime[signature] = new_payload
+        if resolved != active:
+            # 当前成果文件被删后自动切到邻近成果：训练集也恢复为该成果的
+            # 快照，避免把已失效版本的运行期样本带进后续再适应。
+            dataset_state = _DatasetState(
+                samples=np.array(
+                    new_payload["history"], dtype=np.float64, copy=True, order="C"
+                ),
+                base_index=int(new_payload.get("history_base_index", 0)),
+                artifact_version=resolved,
+            )
+            self._datasets[signature] = dataset_state
+            try:
+                self._write_dataset_locked(signature, dataset_state)
+            except OSError as exc:
+                warnings.warn(
+                    f"切换当前成果后同步训练数据集失败（{exc}）；"
+                    "内存中已使用所选成果的历史快照。",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
         return new_payload
 
     def _predict_payload(
@@ -1957,6 +2328,9 @@ class ModelManager:
         model: IsolationForest = payload["model"]
         scores = _model_scores(model, matrix)
         threshold = float(payload["threshold"])
+        training_saved = self._record_runtime_samples_locked(
+            str(payload["signature"]), payload, matrix
+        )
         feedback_available = True
         try:
             sample_ids: tuple[str | None, ...] = self._record_prediction_samples_locked(
@@ -1987,7 +2361,45 @@ class ModelManager:
             contamination=float(payload["contamination"]),
             predictions=records,
             feedback_available=feedback_available,
+            training_saved=training_saved,
         )
+
+    def _record_runtime_samples_locked(
+        self,
+        signature: str,
+        payload: Mapping[str, Any],
+        matrix: np.ndarray,
+    ) -> bool:
+        """把激活模型本次预测的输入样本追加进滑动训练集，并按容量淘汰。"""
+
+        entry = self._entries.get(signature)
+        if entry is None or entry.status is not ModelStatus.ACTIVE:
+            return True
+        state = self._dataset_state_locked(signature, entry, payload)
+        if state.samples.size == 0:
+            combined = matrix.copy()
+        else:
+            combined = np.concatenate((state.samples, matrix), axis=0)
+        capacity = int(entry.config.dataset_capacity)
+        new_base = int(state.base_index)
+        if combined.shape[0] > capacity:
+            drop = int(combined.shape[0]) - capacity
+            combined = np.ascontiguousarray(combined[drop:])
+            new_base += drop
+        new_state = _DatasetState(samples=combined, base_index=new_base)
+        new_state.artifact_version = state.artifact_version
+        try:
+            self._write_dataset_locked(signature, new_state)
+        except OSError as exc:
+            warnings.warn(
+                f"保存运行时输入样本到滑动训练数据集失败（{exc}）；"
+                "本次预测仍返回，但这些样本未进入训练集。",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            return False
+        self._datasets[signature] = new_state
+        return True
 
 
 def _validate_artifact_payload(
@@ -2058,21 +2470,46 @@ def _validate_artifact_payload(
         raise ArtifactLoadError(path, "历史校准样本必须是有限的浮点数组。")
     if history.shape != (training_samples, feature_dim):
         raise ArtifactLoadError(path, "历史校准样本的形状与成果元数据不一致。")
+    raw_history_base = payload.get("history_base_index", 0)
+    if (
+        isinstance(raw_history_base, bool)
+        or not isinstance(raw_history_base, int)
+        or raw_history_base < 0
+    ):
+        raise ArtifactLoadError(path, "成果中的 history_base_index 非法。")
+    history_base_index = int(raw_history_base)
 
     if format_version == 1:
-        # v0.1.1 及更早成果没有手动标签/反馈/自动转正字段：按全正常、零反馈语义读取。
+        # 更早成果没有标签/反馈/自动转正字段：按旧版分位假设、零反馈读取。
         anomaly_mask = np.zeros((training_samples,), dtype=bool)
         feedback_events: list[dict[str, Any]] = []
         promotion_mode = "legacy"
+        fit_mode = _FIT_MODE_CONTAINS_ANOMALIES
     else:
         raw_mask = payload.get("history_anomaly_mask")
-        if (
-            not isinstance(raw_mask, np.ndarray)
-            or raw_mask.dtype != np.bool_
-            or raw_mask.shape != (training_samples,)
-        ):
-            raise ArtifactLoadError(path, "成果中的历史异常标签掩码非法。")
-        anomaly_mask = np.array(raw_mask, dtype=bool, copy=True)
+        if format_version == 2:
+            if (
+                not isinstance(raw_mask, np.ndarray)
+                or raw_mask.dtype != np.bool_
+                or raw_mask.shape != (training_samples,)
+            ):
+                raise ArtifactLoadError(path, "成果中的历史异常标签掩码非法。")
+            # 旧格式的逐样本标签不再保留；旧成果本身一直使用分位阈值假设，
+            # 载入后统一折算为模型级“训练例含异常值”假设（掩码归零）。
+            anomaly_mask = np.zeros((training_samples,), dtype=bool)
+        else:
+            # format 3/4 不再使用逐样本标签；若仍带该字段，必须是全 false。
+            if raw_mask is not None:
+                if (
+                    not isinstance(raw_mask, np.ndarray)
+                    or raw_mask.dtype != np.bool_
+                    or raw_mask.shape != (training_samples,)
+                    or bool(np.asarray(raw_mask, dtype=bool).any())
+                ):
+                    raise ArtifactLoadError(
+                        path, "成果中的历史异常标签掩码非法（新格式不得标记具体异常样本）。"
+                    )
+            anomaly_mask = np.zeros((training_samples,), dtype=bool)
         raw_events = payload.get("feedback_events")
         if not isinstance(raw_events, list):
             raise ArtifactLoadError(path, "成果中的 feedback_events 必须是数组。")
@@ -2113,17 +2550,41 @@ def _validate_artifact_payload(
                 )
             except RegistryError as exc:
                 raise ArtifactLoadError(path, str(exc)) from exc
-            feedback_events.append(
-                {
-                    "feedback_type": feedback_type.value,
-                    "anomaly_score": float(event_score),
-                    "sample_id": event_sample_id,
-                    "reported_at": _iso_utc(reported_dt),
-                }
-            )
+            event = {
+                "feedback_type": feedback_type.value,
+                "anomaly_score": float(event_score),
+                "sample_id": event_sample_id,
+                "reported_at": _iso_utc(reported_dt),
+            }
+            raw_features = raw_event.get("features")
+            if raw_features is not None:
+                try:
+                    event_features = np.asarray(raw_features, dtype=np.float64)
+                except (TypeError, ValueError) as exc:
+                    raise ArtifactLoadError(
+                        path, f"feedback_events[{index}] 的特征快照非法：{exc}"
+                    ) from exc
+                if (
+                    event_features.shape != (feature_dim,)
+                    or not np.isfinite(event_features).all()
+                ):
+                    raise ArtifactLoadError(
+                        path, f"feedback_events[{index}] 的特征快照形状/数值非法。"
+                    )
+                event["features"] = np.array(
+                    event_features, dtype=np.float64, copy=True, order="C"
+                )
+            feedback_events.append(event)
         promotion_mode = payload.get("promotion_mode")
         if promotion_mode not in ("manual", "auto_24h"):
             raise ArtifactLoadError(path, "成果中的 promotion_mode 非法。")
+        if format_version == 2:
+            fit_mode = _FIT_MODE_CONTAINS_ANOMALIES
+        else:
+            raw_fit_mode = payload.get("fit_mode")
+            if raw_fit_mode not in _FIT_MODES:
+                raise ArtifactLoadError(path, "成果中的 fit_mode 非法。")
+            fit_mode = str(raw_fit_mode)
 
     threshold = payload["threshold"]
     if (
@@ -2140,9 +2601,11 @@ def _validate_artifact_payload(
     # 统一成普通 Python 标量，避免上层拿到 numpy 标量。
     payload["feature_dim"] = feature_dim
     payload["training_samples"] = training_samples
+    payload["history_base_index"] = history_base_index
     payload["threshold"] = float(threshold)
     payload["contamination"] = contamination
     payload["history_anomaly_mask"] = anomaly_mask
     payload["feedback_events"] = feedback_events
     payload["promotion_mode"] = promotion_mode
+    payload["fit_mode"] = fit_mode
     return payload

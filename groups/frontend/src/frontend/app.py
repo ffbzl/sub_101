@@ -79,6 +79,7 @@ class FrontendApp:
             self.work_order_system,
             acquisition_source=self.acquisition_source,
             audit=self._audit,
+            alert_links_path=self.data_dir / "alert_feedback_links.json",
         )
         self._sync_stop = threading.Event()
         self._sync_thread: threading.Thread | None = None
@@ -513,14 +514,15 @@ class FrontendApp:
     def _model_training_anomaly(self, ctx: RequestContext) -> dict[str, Any]:
         assert ctx.user is not None
         signature = self._require_text(ctx.payload, "signature", "设备签名")
-        selector = self._sample_selector(ctx.payload)
+        # 训练期报错是模型级声明，不接收/不转发任何具体样本选择器。
+        # 旧客户端即使附带 sample_id/features 也不会被带进模型层或改写训练数据。
         action = "models.training_anomaly"
         try:
             response = self._call_host(
                 "model",
                 "POST",
                 "/rpc/declare-training-error",
-                payload={"signature": signature, **selector},
+                payload={"signature": signature},
                 timeout=60.0,
             )
         except GatewayError as exc:
@@ -538,7 +540,9 @@ class FrontendApp:
             action,
             target=signature,
             detail={
-                "newly_labeled": result.get("newly_labeled"),
+                "reported": result.get("reported"),
+                "newly_reported": result.get("newly_reported"),
+                "fit_mode": result.get("fit_mode"),
                 "training_anomaly_count": result.get("training_anomaly_count"),
             },
         )
@@ -673,21 +677,79 @@ class FrontendApp:
                     raise GatewayError(400, "invalid_" + key, f"{key} 必须是非空字符串")
                 forwarded[key] = value
         action = "acquisition.inject_anomaly"
+        # "立刻注入一次" means exactly one candidate per request.  Labeled
+        # datasets inject one existing anomaly window; unlabeled datasets use
+        # the data-acquisition random generator.  The gateway never retries
+        # until the model happens to judge the candidate anomalous.
         try:
             result = self._call_host(
-                "acquisition", "POST", "/inject-anomaly", payload=forwarded, timeout=60.0
+                "acquisition",
+                "POST",
+                "/inject-anomaly",
+                payload=forwarded,
+                timeout=60.0,
             )
         except GatewayError as exc:
-            self._audit(ctx.user, action, target="target", outcome="error", detail={"code": exc.code})
+            self._audit(
+                ctx.user,
+                action,
+                target="target",
+                outcome="error",
+                detail={"code": exc.code, "attempts": 0},
+            )
             raise
-        event = result.get("event", {})
+        candidate = result.get("event", {})
+        event = candidate if isinstance(candidate, dict) else {}
+        event_id = event.get("event_id")
+        event_ids = (
+            [event_id]
+            if isinstance(event_id, int) and not isinstance(event_id, bool)
+            else []
+        )
+        effective, reason = self._injection_outcome(event)
         self._audit(
             ctx.user,
             action,
             target=str(event.get("signature", "")),
-            detail={"stream_id": event.get("stream_id"), "event_id": event.get("event_id")},
+            detail={
+                "stream_id": event.get("stream_id"),
+                "event_id": event.get("event_id"),
+                "attempts": 1,
+                "event_ids": event_ids,
+                "effective": effective,
+                "reason": reason,
+            },
         )
-        return {"event": event}
+        try:
+            self.work_orders.sync_quiet()
+        except Exception:  # noqa: BLE001 - the injection already succeeded
+            logger.exception("immediate work-order sync after anomaly injection failed")
+        return {
+            "event": event,
+            "attempts": 1,
+            "event_ids": event_ids,
+            "effective": effective,
+            "reason": reason,
+        }
+
+    @staticmethod
+    def _injection_outcome(event: Mapping[str, Any]) -> tuple[bool, str]:
+        if not event.get("ok") or event.get("outcome_kind") == "error":
+            return False, "model_error"
+        if event.get("outcome_kind") == "training":
+            return False, "training"
+        if event.get("outcome_kind") == "prediction":
+            outcome = event.get("outcome")
+            predictions = (
+                outcome.get("predictions") if isinstance(outcome, Mapping) else None
+            )
+            if isinstance(predictions, list) and any(
+                isinstance(item, Mapping) and item.get("is_anomaly") is True
+                for item in predictions
+            ):
+                return True, "anomaly_detected"
+            return False, "model_judged_normal"
+        return False, "unclassified"
 
     def _acquisition_interval(self, ctx: RequestContext) -> dict[str, Any]:
         assert ctx.user is not None

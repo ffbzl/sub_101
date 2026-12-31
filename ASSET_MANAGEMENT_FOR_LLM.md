@@ -2,8 +2,8 @@
 
 > - **适用范围**：在当前共享仓库根目录工作的所有小组与 LLM 代理。
 > - **维护者**：项目协调方/各资产所有者；本文件是项目级共享说明，不是模型组代码资产。
-> - **当前登记资产**：`groups/model_layer/`（模型层小组，版本 `0.1.1`，自审计通过，可对接）。
-> - **最后核对日期**：2026-12-28（模型组功能增量；其他小组以各自清单为准）。
+> - **当前登记资产**：`groups/model_layer/`（模型层小组，版本 `0.3.0`，自审计通过，可对接）。
+> - **最后核对日期**：2026-12-30（模型组训练期报错改为模型级拟合假设；其他小组以各自清单为准）。
 
 ## 0. 先读：给 LLM 的硬规则
 
@@ -122,7 +122,7 @@ Set-Location 'E:\sub_101\groups\model_layer'
 
 ### 3.3 模型组对外职责的一句话版本
 
-- 模型组负责：设备签名到模型的表、训练/转正、只重算阈值的再适应、版本/回退/重启、**原始模型结果**。
+- 模型组负责：设备签名到模型的表、训练/转正、运行时样本入集与有界滑动数据集、`readapt()` 重训、版本/回退/重启、**原始模型结果**。
 - 其他组负责：特征工程/滑窗、设备台账与权限、健康度/告警等级/工单、定时调度、部署存储与跨进程互斥。
 
 具体方法签名、返回字段、`close()`/异常/并发约束不要在这里猜——查看上面的 `LLM_INTEGRATION.md`。
@@ -172,7 +172,7 @@ Get-ChildItem 'E:\sub_101\groups' -Directory | ForEach-Object {
 
 | group_id | 资产 | 负责小组 | 位置 | 版本 | 状态 | 对接入口 |
 |---|---|---|---|---|---|---|
-| `model_layer` | 实验室设备异常检测模型底层（scikit-learn 1.9.1 孤立森林；24h 自动转正、异常标签、反馈微调） | 模型层小组 | `groups/model_layer/` | `0.1.1`（feature revision 2026-12-28） | `ready_for_integration`（自审计通过；47 tests） | [`docs/LLM_INTEGRATION.md`](groups/model_layer/docs/LLM_INTEGRATION.md) |
+| `model_layer` | 实验室设备异常检测模型底层（scikit-learn 1.9.1 孤立森林；24h 自动转正、模型级训练期异常报告/拟合假设、反馈微调、运行时样本入有界滑动集、`readapt` 重训） | 模型层小组 | `groups/model_layer/` | `0.3.0`（feature revision 2026-12-31） | `ready_for_integration`（自审计通过；57 tests） | [`docs/LLM_INTEGRATION.md`](groups/model_layer/docs/LLM_INTEGRATION.md) |
 
 截至 2026-12-25，`groups/` 下只有 `model_layer/`。版本/测试数等实时事实请以 `ASSET_MANIFEST.json` 和 `CHANGELOG.md` 为准，不要只依赖本表。
 

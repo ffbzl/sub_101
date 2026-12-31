@@ -97,10 +97,15 @@ def _profile_details(catalog: DatasetCatalog) -> list[dict[str, Any]]:
                 "stats": list(profile.feature_config.stats),
                 "baseline_windows": prepared.schema.baseline_windows,
                 "anomaly_windows": prepared.schema.anomaly_windows,
+                "has_annotations": prepared.has_annotations,
                 "anomaly_injection_source": (
                     "source_anomaly"
                     if prepared.anomaly_samples
-                    else "synthetic_feature_shift"
+                    else (
+                        "source_anomaly_unavailable"
+                        if prepared.has_annotations
+                        else "random_generated_anomaly"
+                    )
                 ),
             }
         )

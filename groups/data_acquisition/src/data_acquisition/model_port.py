@@ -80,7 +80,7 @@ class ModelLayerPort:
     ) -> "ModelLayerPort":
         """Locate, import, and instantiate the public ModelManager.
 
-        There is no standalone transport process in model_layer 0.1.1, so
+        There is no standalone transport process in model_layer 0.3.0, so
         "starting the model process when absent" means lazily importing and
         creating its public in-process ``ModelManager`` here.  The storage
         directory is the caller's deployment data directory, never this asset.

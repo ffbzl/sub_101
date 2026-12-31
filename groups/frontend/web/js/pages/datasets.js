@@ -35,7 +35,7 @@ function profileCard(profile, index) {
     <div class="profile-tags">
       <span>窗口 <b>${escapeHtml(profile.window_size ?? "—")}</b> / 步长 <b>${escapeHtml(profile.stride ?? "—")}</b></span>
       <span>特征统计 <b>${escapeHtml((profile.stats || []).join(" · "))}</b></span>
-      <span>异常注入 <b>${escapeHtml(profile.anomaly_injection_source === "source_anomaly" ? "源标注异常窗" : "合成特征扰动")}</b></span>
+      <span>异常注入 <b>${escapeHtml(profile.anomaly_injection_source === "source_anomaly" ? "源标注异常窗" : profile.anomaly_injection_source === "random_generated_anomaly" ? "随机生成异常数据（无标注）" : profile.anomaly_injection_source === "source_anomaly_unavailable" ? "标注中无完整异常窗" : "合成特征扰动")}</b></span>
       <span>缩放 <b>${escapeHtml(profile.feature_config?.scaler || "robust_median_mad")}</b></span>
     </div>
     <div class="profile-provenance">
@@ -117,7 +117,7 @@ export async function mountDatasets(container, ctx) {
       ${error && profiles.length ? `<div class="callout callout-warning"><span class="callout-icon">${icon("alert", { size: 17 })}</span><div><strong>刷新失败，正在显示上一次读取结果</strong><span>${escapeHtml(error)}</span></div></div>` : ""}
       ${body}
       <div class="data-footnote">
-        <span>${icon("info", { size: 14 })}前端模块 v0.3.0 · 仅通过公开接口读取配置、模型与事件，不修改数据获取模块的清单或快照。</span>
+        <span>${icon("info", { size: 14 })}前端模块 v0.5.0 · 仅通过公开接口读取配置、模型与事件，不修改数据获取模块的清单或快照。</span>
         <span>来源链接需主动点击才会访问外部网络；平台运行时不发起外部请求。</span>
       </div>`;
   }

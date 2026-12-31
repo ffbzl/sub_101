@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.3.0"
+__version__ = "0.6.0"
 APP_ID = "lab-monitor-frontend"
 
 __all__ = ["APP_ID", "__version__"]

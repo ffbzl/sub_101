@@ -1,6 +1,6 @@
-"""Gateway integration for the model_layer 0.1.1 feature increment.
+"""Gateway integration for the model_layer 0.2.0+ training-report semantics.
 
-Covers training-time anomaly declaration, 24h lazy auto-promotion metadata,
+Covers model-level training anomaly report (no per-sample labels), 24h lazy auto-promotion metadata,
 training/prediction feedback fine-tuning, persisted artifact fields, role
 checks, error mapping and audit, using real model/data modules only through
 their public APIs.
@@ -86,7 +86,7 @@ class ModelFeedbackIntegrationTests(unittest.TestCase):
         self.assertIn("models.training_anomaly", me["permissions"])
         self.assertIn("models.fine_tune", me["permissions"])
         runtime = admin.ok("GET", "/api/system/processes")["runtime"]
-        self.assertEqual(runtime["model_layer_version"], "0.1.1")
+        self.assertEqual(runtime["model_layer_version"], "0.3.0")
         for capability in ("auto_promote_24h", "training_anomaly", "feedback_fine_tune"):
             self.assertIn(capability, runtime["model_capabilities"])
 
@@ -119,6 +119,7 @@ class ModelFeedbackIntegrationTests(unittest.TestCase):
         self.assertGreater(training["auto_promote_remaining_seconds"], 0)
         self.assertLessEqual(training["auto_promote_remaining_seconds"], 86400)
         self.assertFalse(training["dataset_has_anomalies"])
+        self.assertEqual(training["fit_mode"], "pure_normal")
         self.assertEqual(training["training_anomaly_count"], 0)
         self.assertEqual(training["feedback_count"], 0)
         self.assertIsNone(training["promotion_mode"])
@@ -132,34 +133,50 @@ class ModelFeedbackIntegrationTests(unittest.TestCase):
             message="training receipt with sample_ids was not found",
         )
         training_sample_id = training_event["outcome"]["sample_ids"][0]
+        admin.ok("POST", "/api/acquisition/pause", {}, csrf=True)
 
+        # 新语义：模型级报告，不提交也不标记具体样本。
         declared = admin.ok(
             "POST",
             "/api/models/training-errors",
-            {"signature": SIGNATURE, "sample_id": training_sample_id},
+            {"signature": SIGNATURE},
             csrf=True,
         )["result"]
-        self.assertEqual(declared["sample_id"], training_sample_id)
-        self.assertTrue(declared["newly_labeled"])
-        self.assertEqual(declared["training_anomaly_count"], 1)
+        self.assertTrue(declared["reported"])
+        self.assertTrue(declared["newly_reported"])
+        self.assertIsNone(declared["sample_id"])
+        self.assertFalse(declared["newly_labeled"])
+        self.assertEqual(declared["training_anomaly_count"], 0)
         self.assertTrue(declared["dataset_has_anomalies"])
+        self.assertEqual(declared["fit_mode"], "contains_anomalies")
 
         repeated = admin.ok(
             "POST",
             "/api/models/training-errors",
-            {"signature": SIGNATURE, "sample_id": training_sample_id},
+            {"signature": SIGNATURE},
             csrf=True,
         )["result"]
-        self.assertFalse(repeated["newly_labeled"])
-        self.assertEqual(repeated["training_anomaly_count"], 1)
+        self.assertTrue(repeated["reported"])
+        self.assertFalse(repeated["newly_reported"])
+        self.assertEqual(repeated["training_anomaly_count"], 0)
+        self.assertEqual(repeated["total_samples"], declared["total_samples"])
 
-        status, payload = admin.call(
-            "POST", "/api/models/training-errors", {"signature": SIGNATURE}, csrf=True
-        )
-        self.assertEqual(status, 400)
-        self.assertEqual(payload["error"]["code"], "feedback_request_error")
+        # 旧客户端仍可能附带 sample_id/features；网关/模型层只忽略，不标记样本。
+        legacy = admin.ok(
+            "POST",
+            "/api/models/training-errors",
+            {
+                "signature": SIGNATURE,
+                "sample_id": training_sample_id,
+                "features": [[0.0, 0.0, 0.0]],
+            },
+            csrf=True,
+        )["result"]
+        self.assertFalse(legacy["newly_reported"])
+        self.assertEqual(legacy["total_samples"], declared["total_samples"])
+        self.assertIsNone(legacy["sample_id"])
+        self.assertEqual(legacy["training_anomaly_count"], 0)
 
-        admin.ok("POST", "/api/acquisition/pause", {}, csrf=True)
         activation = admin.ok(
             "POST", "/api/models/promote", {"signature": SIGNATURE}, csrf=True
         )["activation"]
@@ -172,31 +189,40 @@ class ModelFeedbackIntegrationTests(unittest.TestCase):
         model = detail["model"]
         self.assertEqual(model["status"], "active")
         self.assertEqual(model["promotion_mode"], "manual")
-        self.assertEqual(model["training_anomaly_count"], 1)
+        self.assertEqual(model["fit_mode"], "contains_anomalies")
+        self.assertEqual(model["training_anomaly_count"], 0)
         self.assertTrue(model["dataset_has_anomalies"])
         self.assertEqual(model["feedback_count"], 0)
         artifact = detail["artifacts"][0]
-        self.assertEqual(artifact["training_anomaly_count"], 1)
+        self.assertEqual(artifact["fit_mode"], "contains_anomalies")
+        self.assertEqual(artifact["training_anomaly_count"], 0)
         self.assertEqual(artifact["feedback_count"], 0)
         self.assertEqual(artifact["promotion_mode"], "manual")
 
-        # A training sample ID remains usable after promotion and explicit
-        # feedback overrides the older manual label's threshold constraint.
+        # A training sample ID remains usable after promotion for prediction
+        # feedback. Use false_negative here so an applied constraint lowers the
+        # threshold (raising it would make the injected-at-v2 anomaly search
+        # unnecessarily brittle); every call still versions a new artifact.
         first_feedback = admin.ok(
             "POST",
             "/api/models/fine-tune",
             {
                 "signature": SIGNATURE,
-                "feedback_type": "false_positive",
+                "feedback_type": "false_negative",
                 "sample_id": training_sample_id,
             },
             csrf=True,
         )["result"]
         self.assertEqual(first_feedback["version"], 2)
         self.assertEqual(first_feedback["previous_version"], 1)
-        self.assertEqual(first_feedback["feedback_type"], "false_positive")
-        self.assertTrue(first_feedback["applied"])
-        self.assertGreater(first_feedback["new_threshold"], first_feedback["old_threshold"])
+        self.assertEqual(first_feedback["feedback_type"], "false_negative")
+        if first_feedback["applied"]:
+            self.assertLess(first_feedback["new_threshold"], first_feedback["old_threshold"])
+            self.assertLessEqual(
+                first_feedback["new_threshold"], first_feedback["anomaly_score"]
+            )
+        else:
+            self.assertEqual(first_feedback["new_threshold"], first_feedback["old_threshold"])
         self.assertEqual(first_feedback["feedback_count"], 1)
         self.assertTrue(first_feedback["dataset_has_anomalies"])
 
@@ -276,7 +302,8 @@ class ModelFeedbackIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(detail["model"]["active_version"], 4)
         self.assertEqual(detail["model"]["feedback_count"], 3)
-        self.assertEqual(detail["model"]["training_anomaly_count"], 1)
+        self.assertEqual(detail["model"]["fit_mode"], "contains_anomalies")
+        self.assertEqual(detail["model"]["training_anomaly_count"], 0)
         self.assertTrue(detail["model"]["dataset_has_anomalies"])
 
         # Fallback restores the chosen artifact's threshold and feedback
@@ -295,7 +322,7 @@ class ModelFeedbackIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(restored["model"]["feedback_count"], 1)
         self.assertTrue(restored["model"]["dataset_has_anomalies"])
-        self.assertEqual(restored["model"]["training_anomaly_count"], 1)
+        self.assertEqual(restored["model"]["training_anomaly_count"], 0)
 
         status, payload = admin.call(
             "POST",

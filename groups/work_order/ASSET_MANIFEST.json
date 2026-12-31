@@ -22,8 +22,8 @@
     {
       "asset": "model_layer",
       "root": "groups/model_layer",
-      "verified_version": "0.1.1",
-      "interface": "仅 model_layer 顶层公开 ModelManager.list_models()（公开 ModelInfo.to_dict() 字段）用于读取当前模型状态；未导入 model_layer 私有成员，未读写 registry.json/artifacts/training；不调用 promote/readapt/fallback/process。",
+      "verified_version": "0.3.0",
+      "interface": "仅 model_layer 顶层公开 ModelManager.list_models()（公开 ModelInfo.to_dict() 字段）用于读取当前模型状态；未导入 model_layer 私有成员，未读写 registry.json/artifacts/datasets/training；不调用 promote/readapt/fallback/process。",
       "integration_doc": "groups/model_layer/docs/LLM_INTEGRATION.md"
     },
     {
@@ -51,7 +51,7 @@
     "verified_python": "3.12.2",
     "runtime_dependencies": "Python 标准库；无第三方运行时依赖",
     "optional_integration": {
-      "model_layer": "0.1.1 (scikit-learn==1.9.1, numpy>=1.24.1, joblib>=1.4.0)",
+      "model_layer": "0.3.0 (scikit-learn==1.9.1, numpy>=1.24.1, joblib>=1.4.0)",
       "data_acquisition": "0.1.0 (numpy>=1.24.1)",
       "note": "核心导入与策略/工单逻辑不依赖其他小组；真实联动测试在本机同时导入两个只读兄弟组件，运行数据在临时目录。"
     },
@@ -354,7 +354,7 @@
     "shared_architecture_guide": "ASSET_MANAGEMENT_FOR_LLM.md"
   },
   "verification": {
-    "last_audited_on": "2026-12-28",
+    "last_audited_on": "2026-12-30",
     "test_working_directory": "groups/work_order",
     "test_command": "C:\\Users\\ffbzl\\miniconda3\\python.exe -X utf8 -m unittest discover -s tests -v",
     "tests_total": 24,
@@ -375,13 +375,13 @@
       {
         "path": "tests/test_integration.py",
         "tests": 1,
-        "scope": "真实 model_layer 0.1.1 + data_acquisition 0.1.0：训练忽略、转正、真实预测与告警、转单/受理/记录/完成、公开 history 重放幂等、readapt 后健康度 stale 与 v2 新基准"
+        "scope": "真实 model_layer 0.3.0 + data_acquisition 0.1.0：训练忽略、转正、真实预测与告警、转单/受理/记录/完成、公开 history 重放幂等、readapt 重训后健康度 stale 与 v2 新基准"
       }
     ],
     "python": "3.12.2",
     "scikit_learn": "1.9.1",
     "numpy": "2.5.5",
-    "real_model_layer_integration": "passed (model_layer 0.1.1)",
+    "real_model_layer_integration": "passed (model_layer 0.3.0)",
     "real_data_acquisition_integration": "passed (data_acquisition 0.1.0)",
     "runtime_data_outside_repo": true,
     "contract_groups_modified": [],

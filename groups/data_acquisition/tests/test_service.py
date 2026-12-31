@@ -112,7 +112,7 @@ class DetachedServiceIntegrationTests(unittest.TestCase):
             pid = state["pid"]
             try:
                 self.assertFalse(state["already_running"])
-                self.assertEqual(state["model_layer_version"], "0.1.1")
+                self.assertEqual(state["model_layer_version"], "0.3.0")
                 self.assertTrue(state_dir.joinpath("service.json").is_file())
                 self.assertEqual(Path(state["storage_dir"]).parent, state_dir)
                 health = client.health()

@@ -38,7 +38,7 @@ class RealModelLayerIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="da_real_model_") as temporary:
             port = ModelLayerPort.open(Path(temporary) / "model_store")
             try:
-                self.assertEqual(port.model_version, "0.1.1")
+                self.assertEqual(port.model_version, "0.3.0")
                 self.assertEqual(port.describe()["manager_type"], "ModelManager")
                 clock = ManualClock()
                 engine = AcquisitionEngine(
@@ -120,7 +120,7 @@ class RealModelLayerIntegrationTests(unittest.TestCase):
                 injected = engine.inject_anomaly()
                 self.assertTrue(injected.ok)
                 self.assertEqual(injected.input_kind, "anomaly")
-                self.assertEqual(injected.provenance, "synthetic_feature_shift")
+                self.assertEqual(injected.provenance, "random_generated_anomaly")
                 self.assertIsNone(injected.source_label)
                 self.assertEqual(injected.outcome_kind, "prediction")
                 record = injected.outcome["predictions"][0]

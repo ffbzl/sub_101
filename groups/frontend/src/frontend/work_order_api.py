@@ -7,13 +7,16 @@ second model/data writer is created and no work-order internals are touched.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import re
+import threading
 from typing import Any, Callable, Mapping
 from urllib.parse import unquote
 
 from .http_utils import GatewayError
 from .paths import ensure_backend_paths
+from .runtime import atomic_write_json, utc_now_iso
 
 ensure_backend_paths()
 
@@ -149,14 +152,81 @@ class WorkOrderAPI:
         *,
         acquisition_source: RpcAcquisitionSource,
         audit: Callable[..., None] | None = None,
+        alert_links_path: Path | None = None,
     ) -> None:
         self.service = service
         self.acquisition_source = acquisition_source
         self._audit = audit
+        self._alert_links_path = Path(alert_links_path) if alert_links_path else None
+        self._alert_links: dict[str, dict[str, Any]] = {}
+        self._links_lock = threading.RLock()
+        self._sync_lock = threading.Lock()
+        self._load_alert_links()
 
     # ------------------------------------------------------------- lifecycle
     def sync_from_acquisition(self) -> dict[str, Any]:
-        return self.service.sync_from_acquisition(self.acquisition_source, limit=200)
+        """Ingest public history and retain alert -> model sample references.
+
+        ``WorkOrderSystem.sync_from_acquisition`` returns only aggregate
+        counters.  Calling its public ``ingest_acquisition_event`` method lets
+        this adapter observe each accepted observation's alert id and match it
+        with the exact prediction ``sample_id`` from the same public event.
+        The work-order module remains the only writer of its own store.
+        """
+
+        with self._sync_lock:
+            try:
+                raw_history = self.acquisition_source.history(limit=200)
+            except Exception as exc:  # noqa: BLE001 - wrap transport/business failure
+                raise AcquisitionSourceError(
+                    f"acquisition history unavailable: {type(exc).__name__}: {exc}"
+                ) from exc
+            if isinstance(raw_history, Mapping):
+                if raw_history.get("ok") is False:
+                    raise AcquisitionSourceError(
+                        "acquisition history returned ok=false: "
+                        + str(raw_history.get("error"))
+                    )
+                events = raw_history.get("events")
+            else:
+                events = raw_history
+            if not isinstance(events, (list, tuple)):
+                raise AcquisitionSourceError(
+                    "acquisition history must return a list of events or {'events': [...]}"
+                )
+            summary: dict[str, Any] = {
+                "source_events": len(events),
+                "accepted_events": 0,
+                "duplicate_events": 0,
+                "ignored_events": 0,
+                "ignored_reasons": {},
+                "predictions_processed": 0,
+                "alerts_created": 0,
+                "alerts_updated": 0,
+            }
+            links_changed = False
+            try:
+                for event in events:
+                    result = self.service.ingest_acquisition_event(event)
+                    if result["duplicate"]:
+                        summary["duplicate_events"] += 1
+                    elif result["ignored_reason"] is not None:
+                        summary["ignored_events"] += 1
+                        reason = result["ignored_reason"]
+                        summary["ignored_reasons"][reason] = (
+                            summary["ignored_reasons"].get(reason, 0) + 1
+                        )
+                    else:
+                        summary["accepted_events"] += 1
+                        summary["predictions_processed"] += result["predictions_processed"]
+                        summary["alerts_created"] += result["alerts_created"]
+                        summary["alerts_updated"] += result["alerts_updated"]
+                    if self._remember_alert_links(event, result):
+                        links_changed = True
+            finally:
+                if links_changed:
+                    self._save_alert_links()
+            return summary
 
     def sync_quiet(self) -> dict[str, Any] | None:
         """Best-effort sync for reads; a stopped acquisition host is not fatal."""
@@ -165,6 +235,154 @@ class WorkOrderAPI:
             return self.sync_from_acquisition()
         except AcquisitionSourceError:
             return None
+
+    # ------------------------------------------------------- alert feedback links
+    def _load_alert_links(self) -> None:
+        path = self._alert_links_path
+        if path is None or not path.exists():
+            return
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            logger.warning("cannot read alert model-feedback links from %s", path)
+            return
+        links = raw.get("alerts") if isinstance(raw, Mapping) else None
+        if not isinstance(links, Mapping):
+            logger.warning("ignoring malformed alert model-feedback links in %s", path)
+            return
+        loaded: dict[str, dict[str, Any]] = {}
+        for alert_id, link in links.items():
+            if not isinstance(alert_id, str) or not isinstance(link, Mapping):
+                continue
+            if not all(
+                isinstance(link.get(key), str) and link.get(key)
+                for key in ("signature", "sample_id")
+            ):
+                continue
+            loaded[alert_id] = dict(link)
+        with self._links_lock:
+            self._alert_links = loaded
+
+    def _save_alert_links(self) -> None:
+        path = self._alert_links_path
+        if path is None:
+            return
+        with self._links_lock:
+            payload = {
+                "schema_version": 1,
+                "updated_at": utc_now_iso(),
+                "alerts": self._alert_links,
+            }
+            try:
+                atomic_write_json(path, payload)
+            except Exception:  # noqa: BLE001 - auxiliary link cache must not break sync
+                logger.exception("failed to persist alert model-feedback links")
+
+    def _remember_alert_links(self, event: Any, result: Mapping[str, Any]) -> bool:
+        if not result.get("accepted"):
+            return False
+        if isinstance(event, Mapping):
+            raw: Mapping[str, Any] = event
+        else:
+            to_dict = getattr(event, "to_dict", None)
+            raw = to_dict() if callable(to_dict) else {}
+            if not isinstance(raw, Mapping):
+                return False
+        outcome = raw.get("outcome")
+        predictions = outcome.get("predictions") if isinstance(outcome, Mapping) else None
+        if not isinstance(predictions, list):
+            return False
+        signature = raw.get("signature")
+        if not isinstance(signature, str) or not signature:
+            return False
+        changed = False
+        for observation in result.get("observations", []):
+            if not isinstance(observation, Mapping):
+                continue
+            alert = observation.get("alert")
+            alert_id = alert.get("id") if isinstance(alert, Mapping) else None
+            index = observation.get("index")
+            if (
+                not isinstance(alert_id, str)
+                or not alert_id
+                or isinstance(index, bool)
+                or not isinstance(index, int)
+                or not 0 <= index < len(predictions)
+            ):
+                continue
+            prediction = predictions[index]
+            if not isinstance(prediction, Mapping):
+                continue
+            sample_id = prediction.get("sample_id")
+            if not isinstance(sample_id, str) or not sample_id:
+                continue
+            link = {
+                "signature": signature,
+                "sample_id": sample_id,
+                "anomaly_score": prediction.get("anomaly_score"),
+                "model_version": outcome.get("model_version"),
+                "event_id": raw.get("event_id"),
+                "occurred_at": raw.get("occurred_at"),
+                "stream_id": raw.get("stream_id"),
+                "recorded_at": utc_now_iso(),
+            }
+            with self._links_lock:
+                previous = self._alert_links.get(alert_id)
+                comparable = (
+                    "signature",
+                    "sample_id",
+                    "model_version",
+                    "event_id",
+                )
+                if previous and all(previous.get(key) == link.get(key) for key in comparable):
+                    continue
+                self._alert_links[alert_id] = link
+                changed = True
+        return changed
+
+    @staticmethod
+    def _looks_like_alert(value: Mapping[str, Any]) -> bool:
+        return (
+            isinstance(value.get("id"), str)
+            and isinstance(value.get("device_signature"), str)
+            and isinstance(value.get("occurrences"), int)
+            and "first_seen_at" in value
+            and "last_seen_at" in value
+        )
+
+    def _attach_alert_model_feedback(self, value: Any) -> Any:
+        if isinstance(value, dict):
+            if self._looks_like_alert(value):
+                with self._links_lock:
+                    link = self._alert_links.get(value["id"])
+                if (
+                    link is not None
+                    and link.get("signature") == value.get("device_signature")
+                    and isinstance(link.get("sample_id"), str)
+                ):
+                    value["model_feedback"] = {
+                        "available": True,
+                        "reason": None,
+                        "signature": link["signature"],
+                        "sample_id": link["sample_id"],
+                        "anomaly_score": link.get("anomaly_score"),
+                        "model_version": link.get("model_version"),
+                        "event_id": link.get("event_id"),
+                        "occurred_at": link.get("occurred_at"),
+                    }
+                else:
+                    value["model_feedback"] = {
+                        "available": False,
+                        "reason": "sample_reference_unavailable",
+                    }
+            for child in list(value.values()):
+                if isinstance(child, (dict, list)):
+                    self._attach_alert_model_feedback(child)
+        elif isinstance(value, list):
+            for child in value:
+                if isinstance(child, (dict, list)):
+                    self._attach_alert_model_feedback(child)
+        return value
 
     def _record_audit(
         self,
@@ -238,6 +456,11 @@ class WorkOrderAPI:
 
     # --------------------------------------------------------------- routing
     def handle(self, ctx: Any) -> dict[str, Any]:
+        """Return the module DTO plus frontend-only alert feedback references."""
+
+        return self._attach_alert_model_feedback(self._handle(ctx))
+
+    def _handle(self, ctx: Any) -> dict[str, Any]:
         """Return the module DTO (FrontendApp adds ``ok: true``)."""
 
         actor = ctx.user.to_actor() if ctx.user is not None else None

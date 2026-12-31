@@ -53,7 +53,7 @@ class FrontendEndToEndTests(unittest.TestCase):
         self.assertEqual(processes["model"]["state"], "running")
         self.assertEqual(processes["acquisition"]["state"], "running")
         system = admin.ok("GET", "/api/system/processes")
-        self.assertEqual(system["runtime"]["model_layer_version"], "0.1.1")
+        self.assertEqual(system["runtime"]["model_layer_version"], "0.3.0")
         self.assertEqual(system["runtime"]["data_acquisition_version"], "0.1.0")
         self.assertEqual(system["runtime"]["sklearn_version"], "1.9.1")
         self.assertEqual(
@@ -73,6 +73,17 @@ class FrontendEndToEndTests(unittest.TestCase):
                 "lab_ult_freezer_806269",
             },
         )
+        profiles_by_id = {profile["profile_id"]: profile for profile in profiles}
+        self.assertEqual(
+            profiles_by_id["lab_circulation_loop_skab"]["anomaly_injection_source"],
+            "source_anomaly",
+        )
+        self.assertTrue(profiles_by_id["lab_circulation_loop_skab"]["has_annotations"])
+        self.assertEqual(
+            profiles_by_id["general_hydraulic_test_rig"]["anomaly_injection_source"],
+            "random_generated_anomaly",
+        )
+        self.assertFalse(profiles_by_id["general_hydraulic_test_rig"]["has_annotations"])
 
         # 1) data acquisition -> training model ---------------------------------
         changed = admin.ok("POST", "/api/acquisition/interval", {"seconds": 0.05}, csrf=True)
@@ -143,9 +154,12 @@ class FrontendEndToEndTests(unittest.TestCase):
             ]
 
         wait_for(lambda: len(predictions()) >= 2, timeout=15, message="model did not return predictions")
-        injected = admin.ok(
+        injected_response = admin.ok(
             "POST", "/api/acquisition/inject", {"stream_id": stream_id}, csrf=True
-        )["event"]
+        )
+        self.assertEqual(injected_response["attempts"], 1)
+        self.assertEqual(len(injected_response["event_ids"]), 1)
+        injected = injected_response["event"]
         self.assertTrue(injected["ok"])
         self.assertEqual(injected["input_kind"], "anomaly")
         self.assertEqual(injected["provenance"], "source_anomaly")
@@ -201,6 +215,49 @@ class FrontendEndToEndTests(unittest.TestCase):
         self.assertEqual(admin.ok("POST", "/api/acquisition/stop", {"stream_id": stream_id}, csrf=True)["stopped_stream_id"], stream_id)
         status_after_stop = admin.ok("GET", "/api/acquisition/status")["status"]
         self.assertEqual(status_after_stop["streams"], [])
+
+        # An unlabeled profile has no annotated anomaly window to select; the
+        # data-acquisition random generator produces exactly one candidate.
+        hydraulic_signature = "E2E-液压-无标注随机异常"
+        hydraulic_started = admin.ok(
+            "POST",
+            "/api/acquisition/start",
+            {
+                "profile_id": "general_hydraulic_test_rig",
+                "signature": hydraulic_signature,
+            },
+            csrf=True,
+        )["event"]
+        self.assertEqual(hydraulic_started["outcome_kind"], "training")
+        self.assertEqual(hydraulic_started["feature_dim"], 136)
+        hydraulic_stream_id = hydraulic_started["stream_id"]
+        admin.ok("POST", "/api/models/promote", {"signature": hydraulic_signature}, csrf=True)
+        hydraulic_response = admin.ok(
+            "POST",
+            "/api/acquisition/inject",
+            {
+                "stream_id": hydraulic_stream_id,
+                # legacy retry options are ignored: exactly one candidate is sent
+                "ensure_anomaly": True,
+                "max_attempts": 20,
+            },
+            csrf=True,
+        )
+        self.assertEqual(hydraulic_response["attempts"], 1)
+        self.assertEqual(len(hydraulic_response["event_ids"]), 1)
+        hydraulic_event = hydraulic_response["event"]
+        self.assertTrue(hydraulic_event["ok"])
+        self.assertEqual(hydraulic_event["input_kind"], "anomaly")
+        self.assertEqual(hydraulic_event["provenance"], "random_generated_anomaly")
+        self.assertIsNone(hydraulic_event["source_label"])
+        self.assertEqual(hydraulic_event["outcome_kind"], "prediction")
+        self.assertEqual(hydraulic_event["feature_dim"], 136)
+        admin.ok(
+            "POST",
+            "/api/acquisition/stop",
+            {"stream_id": hydraulic_stream_id},
+            csrf=True,
+        )
 
         # 4) second signature stays in training for role visibility --------------
         second = admin.ok(

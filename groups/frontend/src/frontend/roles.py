@@ -57,7 +57,7 @@ ROLES: Final[dict[str, dict[str, object]]] = {
     "lab_admin": {
         "label": "实验室管理员",
         "short": "掌管实验设备",
-        "description": "查看训练中模型，执行转正、异常声明、反馈微调、阈值再适应、版本回退与数据接入。",
+        "description": "查看训练中模型，执行转正、异常声明、反馈微调、再适应（重新训练）、版本回退与数据接入。",
         "glyph": "flask",
         "permissions": list(_LAB_ADMIN_PERMISSIONS),
     },

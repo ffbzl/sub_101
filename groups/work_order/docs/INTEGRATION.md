@@ -520,7 +520,7 @@ class RpcAcquisitionSource:
 在报“已接入”前，优先使用隔离临时目录（不要指向仓库内或生产目录）验证：
 
 - [ ] `import work_order` 成功、`__version__ == "0.1.0"`，无第三方运行时依赖；
-- [ ] 用 `ModelLayerStateSource(real_manager)` 与真实 `model_layer 0.1.1` 验证：训练中模型健康 `available=false`、`state=training`；转正后 `state=active` 且 `available=true`（尚无观测时 score null）；
+- [ ] 用 `ModelLayerStateSource(real_manager)` 与真实 `model_layer 0.3.0` 验证：训练中模型健康 `available=false`、`state=training`；转正后 `state=active` 且 `available=true`（尚无观测时 score null）；
 - [ ] 训练事件/失败事件被忽略（`ignored_reason`），无告警/健康变化；`is_anomaly=false` 即使分数高于阈值也不产生告警；
 - [ ] 正常预测与异常预测送入后：健康分出现且范围 0–100、告警按级别生成、重复异常累计 `occurrences` 且只升级不降级、重复事件键幂等；
 - [ ] `create_work_order_from_alert` 一键转单且重复调用返回同一单；告警→工单→受理→记录(含备件)→完成→验收关闭→告警 resolved；取消工单后告警回 `open` 可再次转单；

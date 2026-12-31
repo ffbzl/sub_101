@@ -207,12 +207,8 @@ class ModelHostHandler(BaseInternalHandler):
                 return 200, {"result": result.to_dict()}
             if method == "POST" and path == "/rpc/declare-training-error":
                 signature = require_text(payload, "signature")
-                selector = {}
-                if payload.get("sample_id") is not None:
-                    selector["sample_id"] = payload["sample_id"]
-                if payload.get("features") is not None:
-                    selector["features"] = payload["features"]
-                result = manager.declare_training_error(signature, **selector)
+                # 模型层公开接口只接受模型级报告；不向模型层传递任何样本选择器。
+                result = manager.declare_training_error(signature)
                 return 200, {"result": result.to_dict()}
             if method == "POST" and path == "/shutdown":
                 schedule_shutdown(self.server, stop_event)

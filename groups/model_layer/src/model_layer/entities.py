@@ -83,6 +83,7 @@ class PredictionBatch:
     contamination: float
     predictions: tuple[PredictionRecord, ...]
     feedback_available: bool = True
+    training_saved: bool = True
 
     @property
     def sample_count(self) -> int:
@@ -98,6 +99,7 @@ class PredictionBatch:
             "contamination": self.contamination,
             "predictions": [item.to_dict() for item in self.predictions],
             "feedback_available": self.feedback_available,
+            "training_saved": self.training_saved,
         }
 
 
@@ -165,28 +167,40 @@ class FineTuneResult:
 
 @dataclass(frozen=True, slots=True)
 class TrainingAnomalyResult:
-    """训练期手动声明某条样本/数据集为异常的收据。"""
+    """训练期手动报告设备异常的收据。
+
+    手动报错只改变模型级的训练数据假设（训练例中含异常值），不再标记具体
+    异常样本。``reported`` / ``newly_reported`` 是本次调用的结果；旧字段
+    ``sample_id`` / ``newly_labeled`` / ``training_anomaly_count`` 仅为兼容
+    既有调用方保留，新语义下恒为 ``None`` / ``False`` / ``0``。
+    """
 
     kind: ClassVar[str] = "training_anomaly"
 
     signature: str
-    sample_id: str
-    newly_labeled: bool
+    reported: bool
+    newly_reported: bool
     total_samples: int
-    training_anomaly_count: int
     dataset_has_anomalies: bool
+    fit_mode: str
     auto_promote_at: str
+    sample_id: str | None = None
+    newly_labeled: bool = False
+    training_anomaly_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "kind": self.kind,
             "signature": self.signature,
+            "reported": self.reported,
+            "newly_reported": self.newly_reported,
+            "total_samples": self.total_samples,
+            "dataset_has_anomalies": self.dataset_has_anomalies,
+            "fit_mode": self.fit_mode,
+            "auto_promote_at": self.auto_promote_at,
             "sample_id": self.sample_id,
             "newly_labeled": self.newly_labeled,
-            "total_samples": self.total_samples,
             "training_anomaly_count": self.training_anomaly_count,
-            "dataset_has_anomalies": self.dataset_has_anomalies,
-            "auto_promote_at": self.auto_promote_at,
         }
 
 
@@ -212,6 +226,11 @@ class ModelInfo:
     training_anomaly_count: int = 0
     feedback_count: int = 0
     promotion_mode: str | None = None
+    fit_mode: str | None = None
+    dataset_capacity: int = 0
+    dataset_samples: int = 0
+    dataset_evicted: int = 0
+    pending_training_samples: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -233,6 +252,11 @@ class ModelInfo:
             "training_anomaly_count": self.training_anomaly_count,
             "feedback_count": self.feedback_count,
             "promotion_mode": self.promotion_mode,
+            "fit_mode": self.fit_mode,
+            "dataset_capacity": self.dataset_capacity,
+            "dataset_samples": self.dataset_samples,
+            "dataset_evicted": self.dataset_evicted,
+            "pending_training_samples": self.pending_training_samples,
         }
 
 
@@ -252,6 +276,8 @@ class ArtifactInfo:
     training_anomaly_count: int = 0
     feedback_count: int = 0
     promotion_mode: str = "manual"
+    fit_mode: str = "contains_anomalies"
+    history_base_index: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -267,4 +293,6 @@ class ArtifactInfo:
             "training_anomaly_count": self.training_anomaly_count,
             "feedback_count": self.feedback_count,
             "promotion_mode": self.promotion_mode,
+            "fit_mode": self.fit_mode,
+            "history_base_index": self.history_base_index,
         }

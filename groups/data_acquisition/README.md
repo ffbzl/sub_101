@@ -105,7 +105,7 @@ source_run, seq, timestamp, <manifest 中的通道 1..n>, label
 |---|---|---|---:|---:|---:|---:|---|
 | `lab_batch_distillation` | 实验室设备：实验室级间歇精馏装置 | `实验室设备-间歇精馏装置-M202210` | 18 → 72 | 60 / 30 | 453 | 30 | `source_anomaly`（源标注的完整异常窗） |
 | `lab_circulation_loop_skab` | 实验室设备：SKAB 实验室循环泵试验台（泵、回路、阀） | `实验室循环泵试验台-SKAB` | 8 → 32 | 60 / 30 | 334 | 11 | `source_anomaly`（`anomaly=1` 的完整异常窗） |
-| `general_hydraulic_test_rig` | **泛机械设备**：UCI 液压试验台（仅此一份为泛机械设备） | `通用液压试验台-UCI` | 34 → 136 | 8 / 4 | 550 | 0 | `synthetic_feature_shift`（合成特征扰动） |
+| `general_hydraulic_test_rig` | **泛机械设备**：UCI 液压试验台（仅此一份为泛机械设备） | `通用液压试验台-UCI` | 34 → 136 | 8 / 4 | 550 | 0 | `random_generated_anomaly`（随机生成脚本生成，无标注） |
 | `lab_ult_freezer_806016` | 实验室设备：Revco 超低温冰箱（独立物理设备 806016，历史运行数据） | `实验室超低温冰箱-Revco-806016` | 16 → 64 | 30 / 10 | 1454 | 25 | `source_anomaly`（派生温升标签的完整异常窗） |
 | `lab_ult_freezer_806269` | 实验室设备：Revco 超低温冰箱（独立物理设备 806269，历史运行数据） | `实验室超低温冰箱-Revco-806269` | 16 → 64 | 30 / 10 | 2637 | 72 | `source_anomaly`（派生温升标签的完整异常窗） |
 
@@ -114,7 +114,7 @@ source_run, seq, timestamp, <manifest 中的通道 1..n>, label
 - 前四份是实验室设备属性（其中最后两份来自同型号的**两台独立物理冰箱** 806016 / 806269，各有独立历史记录与独立签名）；第三份液压试验台是明确标注为泛机械设备的无标签参考分布，不冒充实验室台式仪器。五份中仅一份泛机械设备。
 - 液压数据的全部 2205 个循环在源数据中包含叠加的渐进部件退化，本模块**不把它二值化为正常/异常**，窗口只作无标签参考分布，因此该 profile 的“基线窗口 550”不等于 550 个已证明健康窗口。
 - 两台冰箱的数据来自公开仓库的两份实物提取文件（每台约 1 分钟一条）；本模块取固定时间片并按 5 分钟块降采样。**派生标签**：块内任一分钟 `rtd > -60°C`（源分析将腔体温度高于 −60°C 视为 out-of-regime / warm）→ `1`；块内所有分钟源清洗标志 `fit_ok=True` → `0`；其余 → 空。`fit_ok` 只用于该标签判定，**不是模型通道**；通道里的 `alarm` 是冷柜自身报警文本计数，并非维修报告故障标签。两台冰箱的源提取不含维修故障表，因此这里的异常标签是可观测温升/越界候选，不是官方故障金标准。
-- 无源异常窗的 profile，`inject-anomaly` 会取一个基线窗口并在标准化特征空间对随机约一半特征施加 `±[6.8, 9.2]` 的偏移（默认 `synthetic_sigma=8.0` 的 0.85–1.15 倍），事件 `provenance` 明确为 `synthetic_feature_shift`、`source_label=null`。这是调试通路的压力向量，**不是真实故障标注**。
+- **异常注入分支**：数据集**有标注**时，`inject-anomaly` 从该 profile 的源标注异常窗口中随机选取**一条**（`provenance=source_anomaly`、`source_label=1`）；若标注存在但没有任何完整异常窗则显式报错，不会伪造。数据集**无标注**时（当前为液压参考 profile），由独立随机生成模块与脚本 `scripts/generate_random_anomaly.py` 生成**一份**异常数据：取一个基线窗口，在标准化特征空间对每个特征施加随机符号的偏移，幅值为 `synthetic_sigma × [0.85, 1.15]`（默认 `synthetic_sigma=8.0`，即 6.8–9.2），事件 `provenance=random_generated_anomaly`、`source_label=null`、`pool=anomaly`。这是调试通路的压力向量，**不是真实故障标注**，也不参与缩放器拟合。
 - 正常样本按有放回均匀随机抽样，随机源为 `random.Random(seed)`；同一 `seed` 可复现。相同样本可在不同时刻再次被抽到。
 
 数据来源、原始文件、版本/许可/修改说明见 [`docs/DATASET_SOURCES.md`](docs/DATASET_SOURCES.md)。运行时不访问网络；仅在重构粗快照时需要构建脚本联网下载。
@@ -123,7 +123,7 @@ source_run, seq, timestamp, <manifest 中的通道 1..n>, label
 
 ### 4.1 Python：嵌入宿主进程（推荐给模型管理/训练系统）
 
-模型层 `0.1.1` 只提供进程内 `ModelManager`，没有独立进程/传输协议。若上层已经持有一个唯一存活的 `ModelManager`，可在同一进程内组合本模块：
+模型层 `0.3.0` 只提供进程内 `ModelManager`，没有独立进程/传输协议。若上层已经持有一个唯一存活的 `ModelManager`，可在同一进程内组合本模块：
 
 ```python
 from pathlib import Path
@@ -170,6 +170,22 @@ client.shutdown()
 
 完整方法、请求字段和 HTTP 路由见 [`docs/INTEGRATION.md`](docs/INTEGRATION.md)；CLI 命令细节见 [`docs/DEBUG_TOOL.md`](docs/DEBUG_TOOL.md)。
 
+### 4.2.1 无标注数据集的随机生成脚本
+
+有标注的 profile 由引擎直接选取已标注异常窗；无标注 profile 的异常数据由同一套公开生成函数与独立脚本产生：
+
+```powershell
+Set-Location 'E:\sub_101\groups\data_acquisition'
+# 省略 --profile 时自动选择第一个无标注 profile（当前为 general_hydraulic_test_rig）
+& 'C:\Users\ffbzl\miniconda3\python.exe' -X utf8 scripts/generate_random_anomaly.py --seed 7
+& 'C:\Users\ffbzl\miniconda3\python.exe' -X utf8 scripts/generate_random_anomaly.py --profile general_hydraulic_test_rig --seed 7 --output anomaly.json
+```
+
+- 输出 JSON 含 `profile_id/signature/feature_dim/features/source_run/window_start/window_end/source_label=null/pool=anomaly/provenance=random_generated_anomaly/seed/sigma`；固定 `--seed` 可复现。
+- 脚本拒绝为有标注 profile 生成随机异常（应走“选取一条已标注异常窗”）；`--allow-labeled` 仅供调试。
+- 生成实现为公开函数 `data_acquisition.generate_random_anomaly(prepared, base=None, *, rng, sigma=8.0)`；`AcquisitionEngine.inject_anomaly` 在无标注 profile 上直接复用该函数，因此脚本与前端“立刻注入一条异常数据”的口径一致。
+- `PreparedProfile.has_annotations` 区分“有标注/无标注”；`profile.has_annotations` 也会随 streams/`/api/profiles` 暴露，供上层展示。
+
 ### 4.4 关键对象
 
 | 名称 | 作用 |
@@ -206,6 +222,8 @@ Set-Location 'E:\sub_101\groups\data_acquisition'
 
 2026-12-28 复验：**48 tests passed**（最终运行 13.1 秒），新增两台超低温冰箱的格式/总量/标签防泄漏断言和真实模型层接线；原有精馏/SKAB/液压及后台进程/CLI 回归仍通过。详见 [`docs/SELF_AUDIT.md`](docs/SELF_AUDIT.md)。
 
+2026-12-31 复验：**53 tests passed**（最终运行约 22.6 秒），新增 `tests/test_random_anomaly.py` 5 项（有标注/无标注判定、生成器确定性/有限性/边界、随机生成脚本 CLI 与拒绝有标注 profile），其余 48 项回归通过。
+
 重建粗数据（仅开发时联网；缓存目录放在仓库外；脚本会校验来源 SHA-256）：
 
 ```powershell
@@ -219,10 +237,10 @@ Set-Location 'E:\sub_101\groups\data_acquisition'
 - 只打包了五份**固定子集**用于开发联调：精馏运行阶段操作点 014、SKAB 的 `anomaly-free` + `valve1/0`、UCI 液压全部循环的汇总，以及两台 ULT 冰箱各一段 5 分钟块时序；不是完整基准评测，也不代表最终生产设备分布。
 - 有标签 profile 的检测效果只是同源数据上的接线自检，不是独立验证；`contamination=0.05` 会使基线中约 5% 样本被标为异常，这是模型层阈值语义，不是本模块评测指标。
 - `inject-anomaly` 不保证模型一定判为 `is_anomaly=True`；尤其模型仍处于 training 时只返回 `TrainingAccepted`。开发验收可先 `dev-promote` 后观察 `PredictionBatch`。
-- 液压参考 profile 的“异常注入”是合成扰动、源数据无二值异常标签；其参考窗口也不是纯健康样本。
+- 液压参考 profile 的“异常注入”由 `scripts/generate_random_anomaly.py` / `generate_random_anomaly` 随机生成合成异常数据，源数据无二值异常标签；其参考窗口也不是纯健康样本。
 - 两台冰箱的异常标签是按温度/`fit_ok` 派生的可观测温升/干净态标签，不是服务报告确认的故障；它们的分段快照经过 5 分钟块聚合，不等同于原始每分钟全量；原始提取还有更长历史未打包。
 - 窗口按源行序，不做在线时间对齐/重采样；时间戳仅追溯。真实在线流接入属于后续数据采集/预处理工作。
 - 独立调试服务的 `dev-promote` 无权限校验，仅开发验收；生产授权/转正、健康度/告警等必须由上层实现。
-- `model_layer 0.1.1` 无跨进程接口；独立服务与外部模型管理系统同时写同一 `model_store` 不受支持。
+- `model_layer 0.3.0` 无跨进程接口；独立服务与外部模型管理系统同时写同一 `model_store` 不受支持。
 
 第三方数据并非本组原创：Zenodo 精馏数据、UCI 液压数据、两台 ULT 冰箱的 GitHub 派生提取为 CC-BY-4.0（其原始 Figshare 数据为 CC0），SKAB 为 GPL-3.0；再分发/使用请保留 [`THIRD_PARTY_NOTICES.md`](src/data_acquisition/datasets/THIRD_PARTY_NOTICES.md) 的署名、链接、修改说明及许可证文件。

@@ -67,7 +67,7 @@ export async function mountAcquisition(container, ctx) {
       <div>
         <p class="eyebrow">DATA ACQUISITION</p>
         <h1>数据接入</h1>
-        <p class="page-subtitle">从预保存数据集抽样并加工为定长数值特征，按间隔送入模型；可立即注入异常候选并观察原始结果。</p>
+        <p class="page-subtitle">从预保存数据集抽样并加工为定长数值特征，按间隔送入模型；可立刻注入一条异常数据并观察模型原始结果与告警。</p>
       </div>
       <div class="page-actions">
         <span class="last-updated" id="acq-updated">正在读取…</span>
@@ -92,7 +92,7 @@ export async function mountAcquisition(container, ctx) {
           </div>
           <div class="deck-actions">
             <button type="button" class="btn btn-secondary" id="pause-btn" data-action="pause-toggle">${icon("pause", { size: 16 })}暂停自动输入</button>
-            <button type="button" class="btn btn-accent" id="inject-btn" data-action="inject-selected">${icon("zap", { size: 16 })}立即注入异常候选</button>
+            <button type="button" class="btn btn-accent" id="inject-btn" data-action="inject-selected" title="立刻送入一条异常数据：有标注的数据集选取一条已标注异常窗，无标注的数据集由随机生成脚本生成一条异常数据">${icon("zap", { size: 16 })}立刻注入一条异常数据</button>
           </div>
         </section>`
       : `<section class="panel control-deck readonly-deck">
@@ -145,9 +145,9 @@ export async function mountAcquisition(container, ctx) {
             <header class="panel-head"><div><p class="panel-kicker">READING THE SIGNALS</p><h2 class="panel-title">如何阅读这些结果</h2></div></header>
             <ul class="hint-list">
               <li><span>${icon("info", { size: 15 })}</span><p><strong>训练接收 ≠ 正常判定。</strong>训练期只累积样本；模型转正后才返回 <code>PredictionBatch</code>。</p></li>
-              <li><span>${icon("zap", { size: 15 })}</span><p><strong>异常候选 ≠ 模型判异。</strong>注入的是候选输入，是否判异仍以模型原始 <code>is_anomaly</code> 为准。</p></li>
-              <li><span>${icon("layers", { size: 15 })}</span><p><strong>来源可追溯。</strong>有源异常窗时使用源标注异常窗；液压配置没有源异常窗，使用明确的合成特征扰动。</p></li>
-              <li><span>${icon("clock", { size: 15 })}</span><p><strong>训练与反馈。</strong>模型首次收到数据满 24 小时后，在下一次查询或输入时自动转正。管理员可在下方事件中对训练回执“手动报错”，或对预测提交“正常值报错/异常漏报”；反馈只调整阈值并保存新版本，不重新拟合森林。</p></li>
+              <li><span>${icon("zap", { size: 15 })}</span><p><strong>每次点击只注入一条。</strong>按钮立刻送入一条异常数据并展示模型原始判定，不会围绕判异结果自动重试；模型仍可能判为正常，训练期只返回“训练接收”。</p></li>
+              <li><span>${icon("layers", { size: 15 })}</span><p><strong>来源可追溯。</strong>数据集有标注时，从已标注异常窗口中选取一条；无标注的液压配置没有异常记录可选，由随机生成脚本生成一条异常数据（<code>random_generated_anomaly</code>，不是真实故障标注）。</p></li>
+              <li><span>${icon("clock", { size: 15 })}</span><p><strong>训练与反馈。</strong>模型首次收到数据满 24 小时后，在下一次查询或输入时自动转正。管理员可在下方事件中对训练回执“报告训练期异常”（模型级声明，不标记具体样本；报告后按训练例含异常值拟合，未报告按纯正常值拟合），或对预测提交“正常值报错/异常漏报”；预测反馈只调整阈值并保存新版本，不重新拟合森林。</p></li>
               <li><span>${icon("shield", { size: 15 })}</span><p><strong>边界清晰。</strong>本页只展示模型原始结果；健康度、告警分级与维修工单由“工单与维修”工作区基于这些结果另行计算与管理。</p></li>
             </ul>
           </section>
@@ -302,7 +302,7 @@ export async function mountAcquisition(container, ctx) {
         <div><p class="panel-kicker">ACTIVE STREAMS</p><h2 class="panel-title">活动输入流</h2></div>
         <span class="panel-chip">${streams.length} 条活动流</span>
       </header>
-      <p class="panel-subtitle">每条活动流会按输入间隔接收正常样本；“立即注入”不受定时器约束，也不会重排下次到期时间。</p>
+      <p class="panel-subtitle">每条活动流会按输入间隔接收正常样本；“注入”会立即送入一条异常数据（有标注取已标注异常，无标注随机生成），不受定时器约束，也不会重排下次到期时间。</p>
       <div class="stream-grid">
         ${streams
           .map((stream) => {
@@ -332,7 +332,7 @@ export async function mountAcquisition(container, ctx) {
                   ${lastOutcomeBadge(stream)}
                   ${
                     canControl
-                      ? `<button type="button" class="btn btn-sm btn-secondary" data-action="stream-inject" data-stream-id="${escapeHtml(stream.stream_id)}">${icon("zap", { size: 13 })}注入</button>
+                      ? `<button type="button" class="btn btn-sm btn-secondary" data-action="stream-inject" data-stream-id="${escapeHtml(stream.stream_id)}" title="为该流立刻送入一条异常数据">${icon("zap", { size: 13 })}注入</button>
                          <button type="button" class="btn btn-sm btn-ghost-danger" data-action="stream-stop" data-stream-id="${escapeHtml(stream.stream_id)}">${icon("stop", { size: 13 })}停止</button>`
                       : ""
                   }
@@ -439,19 +439,19 @@ export async function mountAcquisition(container, ctx) {
       return;
     }
     if (event.outcome_kind === "training") {
-      toast(`${prefix}；模型仍在训练期，样本已计入训练接收`, "info");
+      toast(`${prefix}；模型仍在训练期，样本已计入训练接收，转正后再试`, "info");
       return;
     }
     if (event.outcome_kind === "prediction") {
       const prediction = firstPrediction(event);
       if (prediction?.is_anomaly) {
         toast(
-          `${prefix}：模型判定为异常（分数 ${formatScore(prediction.anomaly_score)}，阈值 ${formatScore(event.outcome.threshold)}）`,
+          `${prefix}：模型判定为异常（分数 ${formatScore(prediction.anomaly_score)}，阈值 ${formatScore(event.outcome.threshold)}）；告警将在“工单与维修”中按规则生成或累计`,
           "warning",
         );
       } else {
         toast(
-          `${prefix}：模型判定为正常（分数 ${formatScore(prediction?.anomaly_score)}，阈值 ${formatScore(event.outcome.threshold)}）`,
+          `${prefix}：模型判定为正常（分数 ${formatScore(prediction?.anomaly_score)}，阈值 ${formatScore(event.outcome.threshold)}）；未生成告警，可在事件上报告“异常漏报”`,
           "success",
         );
       }
@@ -514,7 +514,7 @@ export async function mountAcquisition(container, ctx) {
         body: {},
         csrf: true,
       });
-      announceEvent("已立即送入一份异常候选", response.event);
+      announceEvent("已完成异常注入", response.event);
       await loadData();
     } catch (error) {
       toast(error.message || "注入异常候选失败", "error");
@@ -531,7 +531,7 @@ export async function mountAcquisition(container, ctx) {
         body: { stream_id: streamId },
         csrf: true,
       });
-      announceEvent("已立即送入一份异常候选", response.event);
+      announceEvent("已完成异常注入", response.event);
       await loadData();
     } catch (error) {
       toast(error.message || "注入异常候选失败", "error");

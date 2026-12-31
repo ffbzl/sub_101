@@ -15,7 +15,7 @@ const ROLE_FALLBACK = [
     id: "lab_admin",
     label: "实验室管理员",
     short: "掌管实验设备",
-    description: "查看训练中模型，执行转正、阈值再适应、版本回退与数据接入。",
+    description: "查看训练中模型，执行转正、再适应（重新训练）、版本回退与数据接入。",
     glyph: "flask",
   },
   {
@@ -67,7 +67,7 @@ function storyHtml() {
     </div>
     <div class="story-points">
       <div class="story-point"><b>01</b><div><strong>看得见</strong><span>原始异常分数与当时阈值</span></div></div>
-      <div class="story-point"><b>02</b><div><strong>调得准</strong><span>只重算阈值，不重新拟合</span></div></div>
+      <div class="story-point"><b>02</b><div><strong>调得准</strong><span>运行样本入集，再适应重新训练</span></div></div>
       <div class="story-point"><b>03</b><div><strong>可追溯</strong><span>每次再适应保存新版本</span></div></div>
     </div>
     <footer class="story-footer">异常判定来自模型模块原始输出 · 不替代告警工单等其他小组职责</footer>
@@ -183,7 +183,7 @@ function fullShellHtml(panelHtml) {
   return `<div class="auth-shell">
     ${storyHtml()}
     <main class="auth-panel">
-      <div class="auth-panel-top"><span><i></i>本地服务 · 127.0.0.1</span><span>v0.3.0</span></div>
+      <div class="auth-panel-top"><span><i></i>本地服务 · 127.0.0.1</span><span>v0.5.0</span></div>
       <div class="auth-panel-inner">
         ${panelHtml}
         <p class="auth-footnote">${icon("info", { size: 13 })} 身份信息仅保存在这台电脑，不发送到外部服务。</p>

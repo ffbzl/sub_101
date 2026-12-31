@@ -2,13 +2,13 @@
 
 > **读者**：需要把模型底层接入监测平台的其他小组开发者/LLM 代理。
 > **资产**：`groups/model_layer/`（负责人：模型层小组）。
-> **版本**：`0.1.1`（2026-12-28 向后兼容功能增量：24h 自动转正、训练异常标签、前端反馈微调）；**最近自审计**：2026-12-28，结论见 [SELF_AUDIT.md](SELF_AUDIT.md)。
+> **版本**：`0.3.0`（2026-12-31 破坏性语义修订：运行时输入进入有界滑动训练集，`readapt()` 重新拟合森林；成果 format 4、registry schema 4）；**最近自审计**：2026-12-31，结论见 [SELF_AUDIT.md](SELF_AUDIT.md)。
 > **机器可读清单**：[ASSET_MANIFEST.json](../ASSET_MANIFEST.json)。
 > **共享仓库全局规则（先读）**：[ASSET_MANAGEMENT_FOR_LLM.md](../../../ASSET_MANAGEMENT_FOR_LLM.md)。
 
 ## 0. 先读这一段
 
-1. 本组只交付**模型底层**。请通过 `model_layer` 顶层导出的公开类/异常对接，不要导入 `model_layer.manager` 的内部私有对象，更不要直接读写本组的 `registry.json`、`artifacts/`、`training/` 或 `feedback/`。
+1. 本组只交付**模型底层**。请通过 `model_layer` 顶层导出的公开类/异常对接，不要导入 `model_layer.manager` 的内部私有对象，更不要直接读写本组的 `registry.json`、`artifacts/`、`datasets/`、`training/` 或 `feedback/`。
 2. 只读本组资产，不要修改 `groups/model_layer/**`。需要新字段、新接口或行为变化时，按第 12 节提交变更请求，由模型层小组修改、测试、升版。
 3. 本文是给集成方的契约摘要；精确行为以公开源码、`README.md` 和本组单元测试为准。如发现不一致，立即停止接入并把具体场景反馈给模型层小组。
 4. 共享根目录不是你的写入目标：其他小组应只在自己的 `groups/<group_id>/` 子树写代码，运行时模型成果也应指向部署数据目录，而不是仓库源码目录。
@@ -18,10 +18,10 @@
 ### 模型层负责
 
 - 维护 `设备签名 -> 模型` 记录（`training` / `active`）；
-- 运行时训练期接收数值特征并持久化，转正时拟合一次 `IsolationForest`；
-- 按历史异常分数计算/重算阈值，保存版本化成果；
+- 运行时训练期接收数值特征并持久化，转正时拟合一次 `IsolationForest`；激活后把预测输入追加进有界滑动训练集（`dataset_capacity`，FIFO），供 `readapt()` 重新训练；
+- 按历史异常分数计算/重算阈值，保存版本化成果；`readapt()` 在最新训练集上重新拟合森林；
 - 返回异常标记、异常分数、阈值、污染率、模型版本等**原始模型结果**；
-- 首次接收数据满 24h 后懒触发自动转正；接受训练期手动异常声明；接受前端“正常值报错/异常漏报”反馈并做阈值微调；
+- 首次接收数据满 24h 后懒触发自动转正；接受训练期模型级异常报告并据此选择拟合假设；接受前端“正常值报错/异常漏报”反馈并做阈值微调；
 - 成果回退、重启恢复，以及管理员手动删掉部分/全部成果后的版本解析。
 
 ### 调用方/其他小组负责
@@ -33,7 +33,7 @@
 | 用户/角色鉴权 | 上层 | 模型层无用户对象；查看训练中模型、转正、回退等授权由上层判定 |
 | 是否提前转正、权限审批 | 管理员/上层 | 模型层只拒绝零样本转正；另有固定 **24h 自动转正**规则（见 5.7），手动报错也不暂停/重置 |
 | 健康度评分、异常程度、告警等级、告警推送、工单、维保 | 上层 | 模型层只返回原始 `anomaly_score` 与 `is_anomaly` |
-| 按钮/定时器调度 `readapt()`；调用新增的反馈/异常声明接口及鉴权 | 上层 | 模型层只提供同步公开方法并懒触发自动转正；没有后台线程/HTTP 路由/用户对象 |
+| 按钮/定时器调度 `readapt()`；调用新增的反馈/异常声明接口及鉴权 | 上层 | 模型层只提供同步公开方法并懒触发自动转正；没有后台线程/HTTP 路由/用户对象；`readapt()` 会重新训练，耗时高于旧版只算阈值 |
 | 部署进程编排/存储目录备份/跨进程互斥 | 部署方 | 模型层只有进程内锁，无跨进程写锁 |
 
 模型层**不做**：健康度公式、检测率/误报率指标（需要标签/上层评估）、窗口长度参数、告警、权限、HTTP 接口、数据库；**不直接修改前端页面或数据获取代码**。
@@ -84,7 +84,7 @@ $env:PYTHONPATH = Join-Path $repo 'groups\model_layer\src'
 
 ```python
 import model_layer
-print(model_layer.__version__)                  # 0.1.1
+print(model_layer.__version__)                  # 0.3.0
 print(model_layer.REQUIRED_SKLEARN_VERSION)     # 1.9.1
 print(model_layer.__file__)                     # .../groups/model_layer/src/model_layer/__init__.py
 ```
@@ -103,6 +103,7 @@ manager = ModelManager(
         n_estimators=100,
         contamination=0.05,    # 默认异常比例；可被 readapt(contamination=...) 覆盖于新版本
         random_state=42,
+        dataset_capacity=4096, # 滑动训练集上限：训练期与激活后运行时样本共用，FIFO 淘汰
     ),
     # 可选：clock 仅用于测试/嵌入的确定性时间；默认系统 UTC。
     # clock=lambda: 一个带时区的 datetime
@@ -137,15 +138,16 @@ manager.list_artifacts(signature)               # -> tuple[ArtifactInfo, ...]，
 
 `list_training_models()` / `list_models()` 不做角色鉴权。**上层必须在调用前检查**：只有系统管理员/实验室管理员能查看训练中模型；管理员才可调用 `promote()`。
 
-`ModelInfo` 常用字段：`status`（`ModelStatus.TRAINING`/`ACTIVE`）、`feature_dim`、`training_samples`、`active_version`、`next_version`、`available_versions`、`threshold`、`contamination`、`config`，以及新增 `auto_promote_at`、`auto_promote_remaining_seconds`、`dataset_has_anomalies`、`training_anomaly_count`、`feedback_count`、`promotion_mode`。`ArtifactInfo` 常用字段：`version`、`artifact_id`、`threshold`、`contamination`、`feature_dim`、`training_samples`、`path`，以及新增 `training_anomaly_count`、`feedback_count`、`promotion_mode`。两者都有 `to_dict()`。
+`ModelInfo` 常用字段：`status`（`ModelStatus.TRAINING`/`ACTIVE`）、`feature_dim`、`training_samples`、`active_version`、`next_version`、`available_versions`、`threshold`、`contamination`、`config`，以及 `auto_promote_at`、`auto_promote_remaining_seconds`、`dataset_has_anomalies`、`training_anomaly_count`（恒 0 的兼容字段）、`feedback_count`、`promotion_mode`、`fit_mode`、`dataset_capacity`、`dataset_samples`、`dataset_evicted`、`pending_training_samples`。`ArtifactInfo` 常用字段：`version`、`artifact_id`、`threshold`、`contamination`、`feature_dim`、`training_samples`、`path`、`training_anomaly_count`（恒 0）、`feedback_count`、`promotion_mode`、`fit_mode`、`history_base_index`。两者都有 `to_dict()`。
 
 字段语义补充：
 
 - `ModelInfo.config` 是模型创建时的初始配置；若 `readapt(contamination=...)` 调整了当前成果的污染率，应读取 `ModelInfo.contamination`（当前实际值），不要误读 `config.contamination`。
+- `ModelInfo.dataset_samples` 是激活模型当前滑动训练集行数（training 时等于 `training_samples`）；`dataset_capacity` 是容量上限；`dataset_evicted` 是累计 FIFO 淘汰行数；`pending_training_samples` 是已写入滑动集但尚未进入当前激活成果（即尚未参与最近一次训练）的运行时样本数；`readapt()` 成功后归 0。
 - `ModelInfo.threshold` / `contamination` 是当前可用激活成果的值；当 active 模型所有成果都不存在时，`available_versions=()`、两字段为 `None`，`active_version` 仍保留注册表旧指针，调用方必须结合 `available_versions=()` 将其视为失效状态（详见 8.2）。
 - `ActivationResult.created_at` 表示所采用成果的创建时间；`fallback` 不会把它改成当前时间。`promote()` / `readapt()` 的 `requested_version` 为 `None`。
 - `ModelInfo.auto_promote_at` 是首次登记 + 24h 的截止时间（ISO-8601 UTC，active 后仍保留供追溯）。`auto_promote_remaining_seconds` 仅 training 为剩余秒数（已到期通常已被自动转正）；active 为 `None`。
-- `dataset_has_anomalies` 是模型级累计标记：发生过训练期手动异常声明或 `false_negative` 反馈后为 `true`，fallback 不会清除。`training_anomaly_count` 是训练期异常标签数量；`feedback_count` 是当前激活成果内按顺序记录的反馈事件数；`promotion_mode` 为 `manual` / `auto_24h` / `legacy`（旧格式）。
+- `dataset_has_anomalies` 是模型级训练期报告标记：仅 `declare_training_error(signature)` 置 `true`，`false_negative` 预测反馈不再改变它，fallback 也不会清除。它只表示“管理员报告过训练期设备异常”，不指向任何具体样本。`fit_mode` 是当前拟合/阈值假设：`pure_normal`（未报告，训练例纯正常值）或 `contains_anomalies`（已报告，训练例中有异常值；旧成果迁移也按此假设）；训练中模型返回按当前 `dataset_has_anomalies` 转正时将采用的模式。`training_anomaly_count` 仅为兼容保留、恒 0；`feedback_count` 是当前激活成果内按顺序记录的反馈事件数；`promotion_mode` 为 `manual` / `auto_24h` / `legacy`（旧格式）。
 
 ## 4. 数据契约：什么能传、什么不能传
 
@@ -178,10 +180,11 @@ manager.list_artifacts(signature)               # -> tuple[ArtifactInfo, ...]，
 
 ```text
 anomaly_score = -IsolationForest.score_samples(X)      # 越大越异常
-threshold_base = numpy.quantile(正常历史样本的 anomaly_score,
-                                1 - contamination,
-                                method="linear")
-# 训练异常标签：threshold = min(threshold_base, min(异常标签分数))
+if dataset_has_anomalies == false:                     # 训练例为纯正常值
+    threshold_base = nextafter(max(全部训练样本的 anomaly_score), +inf)
+else:                                                  # 训练例中有异常值
+    threshold_base = numpy.quantile(全部训练样本的 anomaly_score,
+                                    1 - contamination, method="linear")
 # 按提交顺序重放 feedback_events：
 #   false_positive -> threshold = max(threshold, nextafter(score, +inf))
 #   false_negative -> threshold = min(threshold, score)
@@ -189,9 +192,10 @@ is_anomaly    = anomaly_score >= threshold
 ```
 
 - `anomaly_score` 是原始连续分数，**不是概率，不保证在 [0,1]**；不要用“大于 0.5 就是异常”之类的猜测，直接使用返回的 `is_anomaly` 或自行按业务规则把 `anomaly_score`/`threshold` 映射为异常程度。
-- 不要用 sklearn 模型自带的 `predict()` / `decision_function()` 或自己的阈值重算来覆盖 `is_anomaly`；本模块的阈值基于训练成果中保存的校准历史和 `contamination`，不是 sklearn 内置 `offset_`。
+- 不要用 sklearn 模型自带的 `predict()` / `decision_function()` 或自己的阈值重算来覆盖 `is_anomaly`；本模块的阈值基于训练成果中保存的校准历史、`fit_mode` 和 `contamination`，不是 sklearn 内置 `offset_`。
 - `threshold`、`contamination`、`model_version`、`artifact_id` 是随 `PredictionBatch` 返回的；每条 `PredictionRecord` 还带 `sample_id`，展示或落库时应保留它和模型版本字段，供反馈/追溯使用。
-- `fine_tune` 改的是 `threshold` 数值边界，不改变 `anomaly_score` 也不是概率；`readapt(contamination=...)` 重算分位基线时仍会重放当前成果的标签/反馈约束。
+- `fine_tune` 改的是 `threshold` 数值边界，不改变 `anomaly_score` 也不是概率，也不重训森林；`readapt()` 则会在最新滑动训练集上**重新拟合森林**、重算基线，并用新森林重评反馈样本后重放当前成果的反馈约束；显式传 `contamination` 时切换到 `contains_anomalies` 分位假设。
+- **训练期报错不再标记具体异常样本**：`declare_training_error(signature)` 只设置模型级标志；拟合时以 `pure_normal` / `contains_anomalies` 两种假设分支，不能期望某条被“点名”的训练样本一定判异。
 - 健康度 0–100、告警等级、异常时段聚合由本模块之外的业务层定义；模型层不提供健康度公式。
 
 ## 5. 方法契约
@@ -206,8 +210,8 @@ outcome = manager.process(signature, features)
 
 - **签名从未见过**：创建 `training` 模型，把本批数据作为首批训练样本，返回 `TrainingAccepted`；**不返回预测**。`TrainingAccepted` 带 `auto_promote_at`、`dataset_has_anomalies`、`sample_ids`（本批训练样本反馈引用）。
 - **正在 training**：继续追加训练样本，返回新的 `TrainingAccepted`（带累计样本数）；**不返回预测**。
-- **已经 active**（或本次调用前正好满 24h 被自动转正）：返回 `PredictionBatch`（本批每行的原始预测，带 `sample_id`）。
-- `process` 是有副作用的入口：未知签名首次调用会登记、训练中调用会写盘、active 时写近期反馈查找表并可能更新激活指针。只对已验证的数值特征调用；如果只是对已有模型做纯推理，用 `predict()`。
+- **已经 active**（或本次调用前正好满 24h 被自动转正）：返回 `PredictionBatch`（本批每行的原始预测，带 `sample_id`）；本批输入同时追加进滑动训练集。
+- `process` 是有副作用的入口：未知签名首次调用会登记、训练中调用会写盘、active 时写滑动训练集与近期反馈查找表并可能更新激活指针。只对已验证的数值特征调用；如果只是对已有模型做纯推理，用 `predict()`。
 
 ### 5.2 `observe(signature, features)`
 
@@ -215,7 +219,7 @@ outcome = manager.process(signature, features)
 
 ### 5.3 `predict(signature, features)`
 
-只对 active 模型预测，不登记新签名、不追加校准历史、不生成新版本。未知签名抛 `ModelNotFoundError`，未到期 training 抛 `ModelNotActiveError`；恰好到期会先自动转正再预测。若当前激活文件被管理员删除，会先落回就近现存版本并更新激活指针；一份现存成果也没有时抛 `NoArtifactsError`。返回 `PredictionBatch`，其中每条 `PredictionRecord.sample_id` 可用于反馈；本方法会尽力写 `feedback/*.joblib` 查找表。**若辅助表损坏/不可写，预测仍返回**：`feedback_available=False`、全部 `sample_id=None` 并发 `RuntimeWarning`；只有按**预测回执** `sample_id`（`pred:...`）的 `fine_tune` 才会抛 `FeedbackStoreError`（训练样本 ID `train:...` 查成果 `history`，不读该表）。
+只对 active 模型预测，不登记新签名、不生成新版本。未知签名抛 `ModelNotFoundError`，未到期 training 抛 `ModelNotActiveError`；恰好到期会先自动转正再预测。若当前激活文件被管理员删除，会先落回就近现存版本、更新激活指针并恢复该版本的训练集快照；一份现存成果也没有时抛 `NoArtifactsError`。返回 `PredictionBatch`，其中每条 `PredictionRecord.sample_id` 可用于反馈；**本次输入会追加进滑动训练集**（`PredictionBatch.training_saved` 表示是否写盘成功；失败时内存不变、发 `RuntimeWarning`，预测仍返回）。本方法还会尽力写 `feedback/*.joblib` 查找表；若辅助表损坏/不可写，预测仍返回：`feedback_available=False`、全部 `sample_id=None` 并发 `RuntimeWarning`；只有按**预测回执** `sample_id`（`pred:...`）的 `fine_tune` 才会抛 `FeedbackStoreError`（训练样本 ID `train:...` 查滑动训练集，不读该表）。
 
 ### 5.4 `promote(signature)`
 
@@ -223,19 +227,19 @@ outcome = manager.process(signature, features)
 
 - 当前训练缓冲样本非空才可转正；空样本抛 `InsufficientTrainingDataError`；
 - 若目标模型已满 24h，本方法会先自动转正，再因已 active 抛 `ModelAlreadyActiveError`（不是手动成功）；
-- 使用该模型创建时的 `ModelConfig` 在全部训练样本（含手动标异常样本）上拟合一次 `IsolationForest`；
-- 对未标异常历史取 `(1 - contamination)` 分位数基线，再把阈值降到所有训练异常标签分数之下；无标签时等价于原来的分位数；
-- 生成第一份 `v1` 成果（`promotion_mode="manual"`，包含 `history_anomaly_mask`），返回 `ActivationResult`；
+- 使用该模型创建时的 `ModelConfig` 在全部训练样本上拟合一次 `IsolationForest`；`dataset_has_anomalies=true` 时 `contamination=config.contamination`，否则 `contamination="auto"`；
+- `dataset_has_anomalies=true`（训练例中有异常值）时阈值基线为全部历史分数 `(1 - contamination)` 分位；否则（训练例为纯正常值）为 `nextafter(max(scores), +inf)`，全部训练样本判常；
+- 生成第一份 `v1` 成果（`promotion_mode="manual"`，含 `fit_mode`），返回 `ActivationResult`；
 - 已 active 再调用抛 `ModelAlreadyActiveError`；训练中的模型不能再 `observe`；
-- 转正后原训练缓冲区历史已保存在成果里，预测/再适应无需再提供。
+- 转正后原训练缓冲区历史已保存在成果与 `datasets/<sha>.npz` 滑动训练集里，预测/再适应无需再提供。
 
 ### 5.5 `readapt(signature, *, contamination=None)`
 
 仅 active 可用，返回 `ActivationResult`。
 
-- **只重算阈值、不重新拟合孤立森林**；历史校准样本取当前激活成果中的 `history`，**不是**后来 `predict/process` 收到的数据，也不会追加新的预测样本；
-- 使用当前激活成果的 `contamination`（或这次显式传入的新值）对正常历史重算分位基线，然后重放该成果的训练异常标签和 `feedback_events` 约束，生成版本号 +1 的新成果并成为当前激活版本；旧成果保留；因此再适应不会丢掉已应用的反馈约束；
-- 每次调用都保存新成果，即使同历史同污染率得到相同数值的阈值；
+- **重新拟合孤立森林**：训练集取该模型的滑动训练数据集 = 当前激活成果的 `history` 快照 + 激活后 `predict/process` 追加的运行时输入（有界、FIFO，见 5.11）；`readapt()` 在该数据集上按当前 `fit_mode`/污染率重新 `fit`、重算阈值，并用新森林重评反馈样本的异常分数后重放 `feedback_events` 约束，生成版本号 +1 的新成果并成为当前激活版本；旧成果保留；因此再适应不会丢掉已应用的反馈约束；
+- 不传 `contamination` 时沿用当前成果的 `fit_mode` 与污染率；显式传入新污染率时按 `contains_anomalies` 的 `(1 - contamination)` 分位校准。`pure_normal` 假设下重训后阈值仍严格高于全部训练样本分数；如果运行时输入可能含异常样本，调用方应显式传 `contamination` 切到含异常分位假设，或让模型从一开始以 `contains_anomalies` 运行；
+- 每次调用都保存新成果，即使同数据、同污染率、同随机种子得到相同数值的阈值；耗时随滑动集大小增长，上层应放到后台任务/线程并串行化；
 - `contamination` 每次须在 `(0, 0.5]`，非法抛 `InvalidContaminationError`；不消耗版本号；
 - 上层按钮/定时器何时调用由你决定；本模块不调度定时器。
 
@@ -246,35 +250,32 @@ outcome = manager.process(signature, features)
 - 目标版本不一定精确存在：在**已提交且文件存在**的版本中，优先取 `<= version` 的最大版本；若没有更低版本，取最近的更高版本（现存版本中的最小值）；
 - 仅当该模型没有任何可用成果时抛 `NoArtifactsError`；非法版本号抛 `InvalidVersionError`；
 - 实际采用的版本在返回的 `.version`，请求值在 `.requested_version`；不要假设两者相等；
-- 不新增/修改/删除成果，不改变 `next_version`；刷新 `active_version` 并持久化，重启保持；后续 `readapt()` 使用更大版本号；切回旧成果时恢复旧成果自己的阈值、标签掩码与反馈列表（不会恢复模型级累计 `dataset_has_anomalies` 为 false）；
+- 不新增/修改/删除成果，不改变 `next_version`；刷新 `active_version` 并持久化，重启保持；后续 `readapt()` 使用更大版本号；切回旧成果时恢复旧成果自己的阈值、`fit_mode`、反馈列表，并**把滑动训练集恢复为该成果的 `history`/`history_base_index` 快照**（不会恢复模型级 `dataset_has_anomalies` 为 false）；回退后、再次 `readapt()` 前收到的新运行时输入会从该快照继续追加；
 - fallback 是管理员动作；上层必须先做权限检查。
 
 ### 5.7 24 小时自动转正（时间规则）
 
 - 首次创建 training 记录（`process/observe` 新签名）时记 `created_at`，并持久化 `auto_promote_at = created_at + 86400 秒`（`AUTO_PROMOTE_AFTER_SECONDS`）。
 - **无后台线程**：到期后由下一次公开 API 调用懒触发。初始化、`process`、`predict`、`get_model`、`list_models`、`list_training_models`、`list_artifacts`、`promote`、`readapt`、`fallback`、`fine_tune`、`declare_training_error` 都先检查到期项。前端现有轮询 `list_models/get_model` 足够；如果上层长时间完全不访问模型层，转正会推迟到下一次访问，但使用当时已积累的样本。
-- 到期时**即使存在训练期手动报错也照常自动转正**，并按 5.8 的异常标签校准阈值；手动报错不暂停、不重置 24h。
+- 到期时**即使存在训练期手动报错也照常自动转正**，并按 5.8 的拟合假设（`contains_anomalies`）计算阈值；手动报错不暂停、不重置 24h。
 - 到期前手动 `promote()` → `promotion_mode="manual"`；到期后自动转正 → `promotion_mode="auto_24h"`。自动转正后再次手动 `promote()` 抛 `ModelAlreadyActiveError`。
 - 到期后第一次 `process()` 会先自动转正既有历史，再把本次数据作为预测输入（返回 `PredictionBatch`，不是 `TrainingAccepted`）。
 - 到期时至少要有训练样本（正常流程总有）；零样本不会自动转正。
 - 前端可展示 `ModelInfo.auto_promote_at`（UTC ISO 时间）与 `auto_promote_remaining_seconds`（training 剩余秒数，active 为 `None`）；自动转正后的模型 `promotion_mode="auto_24h"` 可展示来源。
 
-### 5.8 训练期手动报错：`declare_training_error(...)`
+### 5.8 训练期模型级报错：`declare_training_error(...)`
 
 ```python
-declared = manager.declare_training_error(
-    signature,
-    sample_id="train:<fingerprint>:12",  # 与 features 二选一
-    # features=[[...]],                 # 或直接给一条特征，会追加并标为异常
-)
-# -> TrainingAnomalyResult，to_dict() 含 sample_id / newly_labeled /
-#    total_samples / training_anomaly_count / dataset_has_anomalies / auto_promote_at
+declared = manager.declare_training_error(signature)
+# -> TrainingAnomalyResult，to_dict() 含 reported / newly_reported /
+#    total_samples / dataset_has_anomalies / fit_mode / auto_promote_at
+#    兼容旧字段 sample_id=None / newly_labeled=False / training_anomaly_count=0
 ```
 
-- 仅**已登记的 `training` 模型**可用：未知签名抛 `ModelNotFoundError`（不会用 features 自动新建）；到期已自动转正的模型抛 `ModelNotTrainingError`，改走 `fine_tune(..., "false_negative")`）。
-- `sample_id` 来自 `TrainingAccepted.sample_ids`（每批按输入顺序返回；确定性编码训练历史行号）。`features` 为单条向量，本调用会将其作为**带异常标签的新训练样本追加**；同时给两者必须一致。两者都没有/multi-row/不一致抛 `FeedbackRequestError`。
-- 该样本进入训练异常标签集合，`dataset_has_anomalies` 永久为 true（模型级累计标记）；重复声明同一样本幂等，`newly_labeled=False`。
-- 它不会暂停/重置自动转正。到转正时，森林仍拟合全部样本（包括标异常样本）；阈值使用未标异常历史的分位基线，并降到每个异常标签样本的分数（`score >= threshold`），因此所有手动声明的异常样本会被判为异常。标签掩码 `history_anomaly_mask` 存入成果。
+- 仅**已登记的 `training` 模型**可用：未知签名抛 `ModelNotFoundError`（不会自动新建）；已转正模型抛 `ModelNotTrainingError`，改走 `fine_tune(..., "false_negative")`。
+- **模型级声明，不标记具体样本**：不接收必填的样本参数，不修改/追加训练样本，不保存逐样本标签。为兼容旧调用方，`sample_id` / `features` 仍可传入但会被完全忽略（不校验、不参与训练或打标）。
+- `dataset_has_anomalies` 置为 true 并持久化；重复报告幂等（`newly_reported=False`）。`fine_tune(false_negative)` 与 `fallback` 都不会改变该训练期报告标志。
+- 它不会暂停/重置自动转正。未报告时转正拟合按“训练例为纯正常值”：`fit(contamination="auto")`，阈值严格高于全部训练样本分数；报告后按“训练例中有异常值”：`fit(contamination=config.contamination)`，阈值取全部历史分数的 `(1 - contamination)` 分位。两种模式都保存 `fit_mode`，不再保存逐样本异常掩码（兼容字段 `history_anomaly_mask` 恒为全 false）。
 
 ### 5.9 前端反馈微调：`fine_tune(...)`
 
@@ -293,33 +294,41 @@ outcome = manager.fine_tune(
   - `FeedbackType.FALSE_POSITIVE` / `"false_positive"` / `"正常值报错"`：真实为正常但被模型标成异常 → 需要把该样本翻为正常；
   - `FeedbackType.FALSE_NEGATIVE` / `"false_negative"` / `"异常漏报"`：真实为异常但模型漏掉 → 需要把该样本翻为异常。
 - 仅 active；24h 到期本调用也会先自动转正再继续。训练期（未到期）抛 `ModelNotActiveError`。
-- 样本定位二选一：`sample_id` 引用某条预测回执（`PredictionRecord.sample_id`）或训练样本 ID（继承成果 `history` 的行号）；`features` 直接传单条原始特征（受信任调用方/离线测试用）。同时给两者时 `features` 必须与 ID 样本一致，否则 `FeedbackRequestError`。无定位/多余批量同样 `FeedbackRequestError`；未知/过期 `sample_id` 抛 `UnknownSampleError`；维度错抛 `InvalidFeatureError`。
-- **只校正阈值、不重训森林**，也不改 `history`/`history_anomaly_mask`/`contamination`。从成果正常历史分位基线出发，先按训练异常标签取 min，再按 `feedback_events` 提交顺序重放：
+- 样本定位二选一：`sample_id` 引用某条预测回执（`PredictionRecord.sample_id`）或训练样本 ID（`train:<指纹>:<全局序号>`，在滑动训练集内按 `序号 - base_index` 定位）；`features` 直接传单条原始特征（受信任调用方/离线测试用）。同时给两者时 `features` 必须与 ID 样本一致，否则 `FeedbackRequestError`。无定位/多余批量同样 `FeedbackRequestError`；未知/过期/已淘汰的 `sample_id` 抛 `UnknownSampleError`；维度错抛 `InvalidFeatureError`。
+- **只校正阈值、不重训森林**，也不改 `history`/`fit_mode`/`contamination`、不把反馈样本追加进训练集。从当前 `fit_mode` 的基线阈值（纯正常：高于全部训练分数；含异常：历史 `(1 - contamination)` 分位）出发，按 `feedback_events` 提交顺序重放：
   - `false_positive`：`threshold = max(threshold, nextafter(score, +inf))`，使 `score < threshold`（正常）；
   - `false_negative`：`threshold = min(threshold, score)`，使 `score >= threshold`（异常）。
-- 若两类反馈冲突（例如先报正常值误报、后报一条更低分异常漏报），**后提交的约束生效，可覆盖先前冲突约束**；反馈按调用串行顺序保存，最新优先。显式反馈比训练期假设/手动标签更新：`false_positive` 也可能把阈值抬到早先某个 training 异常标签的分数之上，使其在新阈值下翻为正常（`dataset_has_anomalies`/`training_anomaly_count` 只增不减，阈值已按最新反馈）。若调整目标已经满足，`applied=False`，但仍按“每次微调生成新版本”保存成果。
-- 每次调用都新增一个版本化成果；旧成果和旧反馈快照保留，`fallback()` 可回退。`readapt()` 会用当前成果的 `contamination` 重算基线并重放该成果自己的训练标签/反馈，不会丢失反馈；但新 `contamination` 可能改变基线，约束仍决定最终阈值。`dataset_has_anomalies` 在 `false_negative` 后置 true，并且是模型级累计标记，fallback 不回滚。
+- 若两类反馈冲突（例如先报正常值误报、后报一条更低分异常漏报），**后提交的约束生效，可覆盖先前冲突约束**；反馈按调用串行顺序保存，最新优先。若调整目标已经满足，`applied=False`，但仍按“每次微调生成新版本”保存成果。
+- 每次调用都新增一个版本化成果；旧成果和旧反馈快照保留，`fallback()` 可回退。`readapt()` 会在最新滑动训练集上重训，用新森林重评反馈样本（新事件自带特征快照；旧事件按 `sample_id` 回查数据集/反馈表补取）后重放该成果自己的反馈约束，不会丢失反馈；但新森林与 `contamination` 都可能改变阈值基线，约束仍决定最终阈值。`dataset_has_anomalies` 只记录训练期管理员报告，`false_negative` 不再置 true，fallback 也不回滚。
 - `FineTuneResult`：`signature`、`feedback_type`、`sample_id`、`version`、`previous_version`、`old_threshold`、`new_threshold`、`anomaly_score`、`applied`、`feedback_count`、`dataset_has_anomalies`、`artifact_id`、`created_at`。
 - **sample_id 的来源与有效期**：
-  - 训练：`TrainingAccepted.sample_ids`（转正后仍可用训练样本 ID 反馈，因为成果 history 保留原顺序）；训练回执 `to_dict()` 中为 `sample_ids` 列表。
+  - 训练：`TrainingAccepted.sample_ids`（形如 `train:<指纹>:<绝对序号>`；只要该样本仍在滑动训练集内，转正后仍可用于反馈；被 `dataset_capacity` 淘汰的旧 ID 抛 `UnknownSampleError`，序号不复用）；训练回执 `to_dict()` 中为 `sample_ids` 列表。
   - 预测：`PredictionRecord.sample_id`，`PredictionBatch.to_dict().predictions[i].sample_id`；数据获取模块把模型 `to_dict()` 原样放进 `SampleEvent.outcome`，所以前端历史里可直接读到。
   - 模型层在 `<storage_dir>/feedback/<sha256(signature)>.joblib` 持久化有界近期预测特征查找表。默认每模型容量 `DEFAULT_FEEDBACK_CAPACITY=512`，以 `ModelManager(..., feedback_capacity=N)` 配置；先进先出淘汰，重启后仍在窗口内的 ID 可反馈，被淘汰的旧 ID 抛 `UnknownSampleError`。
   - 文件内保存随机 `generation`（uuid hex）、`next_seq` 和 records；`sample_id` 形如 `pred:<signature fingerprint>:<generation>:<seq>`。**删除查找表后重启会生成新 generation，旧回执 ID 永远无法匹配新样本**（旧 ID 得 `UnknownSampleError`，不会复用到新样本）；同一 generation 内序号持久单调。容量调小并在加载时裁剪会立即回写裁剪结果。
   - 为满足“回执里返回的 ID 都能反馈”，**单批预测超过容量时保留该批全部记录**（同批所有 ID 立即有效）；下一次预测或重启加载时按配置容量裁剪、最旧优先。
-  - `predict()`/active `process()` 在返回前尽力写这张**辅助**查找表；若损坏/不可写，不阻断核心预测：本次返回 `PredictionBatch.feedback_available=False`、每条 `sample_id=None`，并发 `RuntimeWarning`。此时按**预测回执** `sample_id`（`pred:...`）的 `fine_tune` 抛 `FeedbackStoreError`（`StorageError` 子类）；训练样本 ID `train:...` 查成果 `history`、`fine_tune(features=...)` 不依赖查找表，两者仍可调整阈值；已有成果/历史仍可用。删除表的后果是旧预测 ID 失效，不是预测失败。
+  - `predict()`/active `process()` 在返回前尽力写这张**辅助**查找表；若损坏/不可写，不阻断核心预测：本次返回 `PredictionBatch.feedback_available=False`、每条 `sample_id=None`，并发 `RuntimeWarning`。此时按**预测回执** `sample_id`（`pred:...`）的 `fine_tune` 抛 `FeedbackStoreError`（`StorageError` 子类）；训练样本 ID `train:...` 查滑动训练集、`fine_tune(features=...)` 不依赖查找表，两者仍可调整阈值；已有成果/历史仍可用。删除表的后果是旧预测 ID 失效，不是预测失败。
 
 ### 5.10 返回对象速查
 
 | 类型 | 关键字段 |
 |---|---|
 | `TrainingAccepted` | `kind == "training"`、`signature`、`accepted_count`、`total_samples`、`feature_dim`、`auto_promote_at`、`dataset_has_anomalies`、`sample_ids`（tuple[str]） |
-| `PredictionBatch` | `kind == "prediction"`、`signature`、`model_version`、`artifact_id`、`threshold`、`contamination`、`predictions`（tuple）、`sample_count`（property）、`feedback_available`（bool；false 时 `sample_id` 全 None） |
+| `PredictionBatch` | `kind == "prediction"`、`signature`、`model_version`、`artifact_id`、`threshold`、`contamination`、`predictions`（tuple）、`sample_count`（property）、`feedback_available`（bool；false 时 `sample_id` 全 None）、`training_saved`（bool；本次输入是否成功写入滑动训练集） |
 | `PredictionRecord` | `is_anomaly`（bool）、`anomaly_score`（float）、`sample_id`（str 或 None） |
 | `ActivationResult` | `signature`、`version`、`previous_version`、`requested_version`、`threshold`、`contamination`、`artifact_id`、`created_at` |
 | `FineTuneResult` | `signature`、`feedback_type`、`sample_id`、`version`、`previous_version`、`old_threshold`、`new_threshold`、`anomaly_score`、`applied`、`feedback_count`、`dataset_has_anomalies`、`artifact_id`、`created_at` |
-| `TrainingAnomalyResult` | `kind == "training_anomaly"`、`signature`、`sample_id`、`newly_labeled`、`total_samples`、`training_anomaly_count`、`dataset_has_anomalies`、`auto_promote_at` |
+| `TrainingAnomalyResult` | `kind == "training_anomaly"`、`signature`、`reported`、`newly_reported`、`total_samples`、`dataset_has_anomalies`、`fit_mode`、`auto_promote_at`；兼容旧字段 `sample_id=None`、`newly_labeled=False`、`training_anomaly_count=0` |
 
-结果 dataclass 均冻结。`TrainingAccepted`、`PredictionBatch`、`PredictionRecord`、`ActivationResult`、`FineTuneResult`、`TrainingAnomalyResult`、`ModelInfo`、`ArtifactInfo` 有 `to_dict()`，输出可被 `json.dumps` 序列化。`ModelInfo` 新增字段见 3.1；`ArtifactInfo` 也带 `training_anomaly_count`、`feedback_count`、`promotion_mode`。
+结果 dataclass 均冻结。`TrainingAccepted`、`PredictionBatch`、`PredictionRecord`、`ActivationResult`、`FineTuneResult`、`TrainingAnomalyResult`、`ModelInfo`、`ArtifactInfo` 有 `to_dict()`，输出可被 `json.dumps` 序列化。`ModelInfo` 字段见 3.1；`ArtifactInfo` 也带 `training_anomaly_count`（恒 0）、`feedback_count`、`promotion_mode`、`fit_mode`、`history_base_index`。
+
+### 5.11 有界滑动训练集与长期运行
+
+- **容量**：`ModelConfig.dataset_capacity`（默认 `DEFAULT_DATASET_CAPACITY=4096`）同时限制训练期缓冲和激活后的滑动训练集。超出容量按确定性 FIFO 丢弃最旧样本，内存与磁盘（`training/<sha>.npy` 或淘汰后的分代文件 `training/<sha>.b<base>.npy`、`datasets/<sha>.npz`、每份成果 `history`）都保持有界。
+- **运行时追加**：激活模型的每次 `predict/process` 输入行都会先追加进滑动集再返回预测；`ModelInfo.dataset_samples`/`dataset_evicted`/`pending_training_samples` 可观察当前窗口、累计淘汰与待再训练样本数。重启会加载 `datasets/<sha>.npz`（含 `samples`、`base_index`、`artifact_version`）；数据集文件缺失、`artifact_version` 与当前激活成果不一致或损坏时发 warning 并回退为当前成果 `history`（未重训的运行期样本不恢复）；数据集写盘失败时预测仍返回、`training_saved=False` 并发 warning，内存滑动集不变。
+- **序号稳定**：训练样本 ID 的序号是全局单调序号（`base_index + 行号`），FIFO 淘汰只推进 `base_index`，不复用旧序号；`history_base_index` 随成果保存，供重启/回退后继续编号。
+- **回退与删除自愈**：`fallback()` 以及“当前成果被删后就近切换”会把滑动集恢复为所选成果的 `history` 快照，因此后续 `readapt()` 以该版本快照 + 之后的新输入重新训练。
+- **边界**：版本化成果本身不自动删除（每次 `promote/readapt/fine_tune` 生成一份，单份最多 `dataset_capacity` 行）；`feedback/` 容量与训练集容量相互独立。上层如需控制长期磁盘占用，应按既有运维约定清理旧成果。
 
 ## 6. 建议的适配层写法
 
@@ -385,10 +394,10 @@ def scheduled_readapt(actor, signature: str):
     return manager.readapt(signature).to_dict()
 
 
-def admin_declare_training_error(actor, signature: str, sample_id: str):
+def admin_declare_training_error(actor, signature: str):
     if not actor.has_any_role("系统管理员", "实验室管理员"):
-        raise PermissionError("仅管理员可手动声明训练异常")
-    return manager.declare_training_error(signature, sample_id=sample_id).to_dict()
+        raise PermissionError("仅管理员可报告训练期设备异常")
+    return manager.declare_training_error(signature).to_dict()
 
 
 def report_feedback(actor, signature: str, feedback_type: str, sample_id: str):
@@ -401,12 +410,12 @@ def report_feedback(actor, signature: str, feedback_type: str, sample_id: str):
 
 上面的角色/适配方法只是调用方示例（使用你自己的权限体系）。模型层不提供 `has_any_role`。
 
-### 6.1 前端组需要补接的公开面（当前尚未实现，属于前端资产）
+### 6.1 前端组的公开面（当前已接入，属于前端资产）
 
-现有 `groups/frontend` 的 `model_host` 只转发旧白名单方法，没有 `fine_tune` / `declare_training_error` 路由；模型层已经提供 Python 公共接口，前端组需在**自己的资产**中接入：
+`groups/frontend` 的 `model_host` 已转发 `fine_tune` / `declare_training_error`，网关提供 `POST /api/models/fine-tune` 与 `POST /api/models/training-errors`；本轮同步改为模型级训练期报错：
 
 1. **样本引用来源**：
-   - 训练期：数据获取历史事件 `event.outcome.sample_ids` 来自 `TrainingAccepted.to_dict()`；每条 `sample_ids[i]` 对应本批第 i 行。
+   - 训练期报错不引用样本：前端只在训练回执上提供一个“报告训练期异常”按钮，请求仅含 `signature`；不再按 `sample_ids` 生成逐样本“手动报错”按钮。
    - 预测期：`event.outcome.predictions[i].sample_id` 来自 `PredictionRecord.to_dict()`，`event.outcome.feedback_available` 指示能否按 ID 反馈；数据获取模块只需要原样保存模型 `to_dict()`，无需修改。`feedback_available=False` 时不要展示反馈按钮（可提示服务/维护问题）。
    - 前端不要自行拼 `sample_id`；把模型回执里的字符串原样回传即可（训练 ID 在转正后也可用于 `fine_tune`）。
 2. **建议的私有 `model_host` 端点**（前端网关→模型宿主，保留现有令牌/回环限制）：
@@ -418,14 +427,14 @@ def report_feedback(actor, signature: str, feedback_type: str, sample_id: str):
    -> 200 {"result": FineTuneResult.to_dict()}
 
    POST /rpc/declare-training-error
-   {"signature": "...", "sample_id": "train:..."}    # 可选 features:[[...]]
+   {"signature": "..."}                               # 模型级报告，不含样本选择器
    -> 200 {"result": TrainingAnomalyResult.to_dict()}
    ```
 
    模型宿主应对 `ModelLayerError` 使用与现有宿主一致的 `_map_model_error` 映射，并把新增异常纳入：`InvalidFeedbackTypeError` / `FeedbackRequestError` / `InvalidFeatureError` → 400，`UnknownSampleError` → 404，`FeedbackStoreError`/`StorageError` → 500，`ModelNotActiveError` / `ModelNotTrainingError` → 409（模型宿主修改属于前端组）。
 3. **建议的公开网关路由**（前端组定义鉴权/CSRF/审计）：例如 `POST /api/models/fine-tune`、`POST /api/models/training-errors`，请求体直接转发上面的字段，成功返回 `{result: ...}`。建议仅系统管理员/实验室管理员可调用，并对目标签名写审计；模型层不做角色鉴权。
-4. **展示字段**：`GET /api/models` 的模型项将自动带 `auto_promote_at`、`auto_promote_remaining_seconds`、`dataset_has_anomalies`、`training_anomaly_count`、`feedback_count`、`promotion_mode`（来自 `ModelInfo.to_dict()`）；`GET /api/models/detail` 的 artifacts 带 `training_anomaly_count`/`feedback_count`/`promotion_mode`。预测事件的 `outcome.feedback_available`/`predictions[i].sample_id` 决定反馈按钮是否可用。前端可用 `auto_promote_at` 做倒计时，提示训练期模型将在到期后的下一次轮询自动转正。
-5. **前端按钮语义**：预测记录上的“正常值报错” → `feedback_type="false_positive"`；“异常漏报” → `feedback_type="false_negative"`；训练样本上的“手动报错” → `declare_training_error`。反馈成功后会新增模型版本，前端应按 `FineTuneResult.version` 提示并刷新。
+4. **展示字段**：`GET /api/models` 的模型项自动带 `auto_promote_at`、`auto_promote_remaining_seconds`、`dataset_has_anomalies`、`training_anomaly_count`（恒 0）、`feedback_count`、`promotion_mode`、`fit_mode`、`dataset_capacity`、`dataset_samples`、`dataset_evicted`、`pending_training_samples`（来自 `ModelInfo.to_dict()`）；`GET /api/models/detail` 的 artifacts 带 `training_anomaly_count`/`feedback_count`/`promotion_mode`/`fit_mode`/`history_base_index`。预测事件的 `outcome.feedback_available`/`predictions[i].sample_id` 决定反馈按钮是否可用，`outcome.training_saved` 表示输入是否进入训练集。前端可用 `auto_promote_at` 做倒计时，提示训练期模型将在到期后的下一次轮询自动转正。
+5. **前端按钮语义**：预测记录上的“正常值报错” → `feedback_type="false_positive"`；“异常漏报” → `feedback_type="false_negative"`；训练事件/模型详情上的“报告训练期异常” → `declare_training_error(signature)`（模型级，无样本 ID）。反馈成功后会新增模型版本，前端应按 `FineTuneResult.version` 提示并刷新。
 
 前端接入完成后应使用隔离临时 `storage_dir` 验证：新模型训练样本 ID、24h 自动转正、两类反馈、过期 `sample_id` 的 404、冲突反馈最新优先、旧版本 fallback。模型组不会改 `groups/frontend/**`。
 
@@ -469,7 +478,7 @@ from model_layer import (
 | `InvalidFeedbackTypeError` | `fine_tune` 的反馈类型非法 | 400，回传允许的两种类型 |
 | `FeedbackRequestError` | 反馈定位缺失/多处冲突/批量超过一条/ID 与 features 不匹配 | 400，提示正确使用 sample_id 或 features |
 | `UnknownSampleError` | 反馈引用的 `sample_id` 不存在/过期/不属于当前模型 | 404/410，提示样本已超出反馈窗口或刷新页面 |
-| `FeedbackStoreError` | 按**预测回执** `sample_id`（`pred:...`）调 `fine_tune` 时 `feedback/*.joblib` 损坏/不可读（训练样本 ID `train:...` 查成果 `history`，不走此表） | 500/503，交运维；已有成果与 `predict/process` 仍可用（预测降级 `feedback_available=False`、`sample_id=None`），可改用训练样本 ID 或受信任 `features=` |
+| `FeedbackStoreError` | 按**预测回执** `sample_id`（`pred:...`）调 `fine_tune` 时 `feedback/*.joblib` 损坏/不可读（训练样本 ID `train:...` 查滑动训练集，不走此表） | 500/503，交运维；已有成果与 `predict/process` 仍可用（预测降级 `feedback_available=False`、`sample_id=None`），可改用训练样本 ID 或受信任 `features=` |
 | `ModelNotFoundError` | 用 `predict/get_model` 查从未登记签名 | 404，或改用 `process()` 进入训练 |
 | `ModelNotActiveError` | 未到期 training 模型被预测/再适应/回退/`fine_tune` | 409，提示需等 24h 自动转正或管理员提前 `promote()` |
 | `ModelNotTrainingError` | active 模型被再 `observe` 或 `declare_training_error` | 409，改走 `predict()`、`fine_tune()` 或 `readapt()` |
@@ -496,7 +505,7 @@ from model_layer import (
 - 物理路径在 `storage_dir/artifacts/<sha256(signature)>/vN.joblib`，`ArtifactInfo.path` 是实际路径。**不要用签名直接拼物理路径**，也不要移动/重命名文件。
 - `fallback` 不消费新版本号；之后 `readapt` 使用更大的版本；`fallback` 的 `ActivationResult.created_at` 是所选旧成果的创建时间，`requested_version` 是请求值、`version` 是实际采用值。
 - 正常路径版本号不跳号；写注册表失败会回滚计数和采用提交白名单，未提交文件不参与选择。
-- 当前成果为 `format_version=2`，含 `history_anomaly_mask`、`feedback_events`、`promotion_mode`；旧 `format_version=1` 成果仍可读（全正常、无反馈、`promotion_mode="legacy"`）。当前 registry `schema_version=2` 兼容读取 schema1；旧条目自动推导 24h 截止时间。`feedback/<sha256>.joblib` 是本轮新增的辅助查找表（内部 `format_version=1`），此前从未创建，不涉及旧表迁移。`__version__` 保持 `0.1.1`（见 10）。
+- 当前成果为 `format_version=4`，含 `history_base_index`、`fit_mode`、`feedback_events`（新事件带 `features` 特征快照）、`promotion_mode` 以及恒为全 false 的兼容字段 `history_anomaly_mask`；旧 `format_version=1/2/3` 成果仍可读（旧标签只折算为模型级含异常假设，不再保留下标；format 1 的 `promotion_mode="legacy"`；缺失 `history_base_index` 按 0）。当前 registry `schema_version=4` 兼容读取 schema 1/2/3；旧条目自动推导 24h 截止时间，`training_anomaly_indices` 只折算为 `dataset_has_anomalies` 并在下次写回时移除，缺失的 `training_base_index` 按 0。`datasets/<sha256>.npz` 是滑动训练集，`feedback/<sha256>.joblib` 是辅助查找表（内部 `format_version=1`）。`__version__ == "0.3.0"`（见 10）。
 
 ### 8.2 管理员手动删除成果
 
@@ -518,11 +527,11 @@ from model_layer import (
 - **多进程/多 worker**：本模块**没有**跨进程文件锁。不要让多个进程同时写同一个 `storage_dir`。推荐把模型操作集中在单一 worker/服务进程，其他 API 进程通过进程内 RPC/队列调用；或由上层用独占文件锁/leader 选举保证只有一个写者。仅靠“多实例各写各的”会丢状态或产生版本冲突。
 - **存储目录**：可写、持久化、独立于仓库源码和临时目录（如 `D:\lab_monitor_data\model_store`）；备份时整个目录一起备份。对 `storage_dir` 的删除/迁移/手工清理要停止写进程或由上层加锁。
 - **安全**：成果为 joblib/pickle，加载只适用于本组生成且可信的本地目录；不要把不可信上传文件放进 `artifacts/`，不要执行外部提供的 registry。
-- **同步方法**：`promote/readapt/fallback/fine_tune/declare_training_error` 以及会触发到期自动转正的查询/初始化，会进行特征计算、模型加载/序列化与磁盘写入，不要放在 UI 事件循环阻塞线程里；用线程池/后台任务，并用上层权限与业务锁串行化管理操作。写 `feedback/*.joblib` 的是 `predict()` 和 active 的 `process()`（有界、每模型512默认，失败时降级并把 `sample_id` 设为 None）；`fine_tune` 只读取它（传 `features=` 时甚至不读取）。
+- **同步方法**：`promote/readapt/fallback/fine_tune/declare_training_error` 以及会触发到期自动转正的查询/初始化，会进行特征计算、模型加载/序列化（`readapt` 还会重新拟合并重写完整滑动集）与磁盘写入，不要放在 UI 事件循环阻塞线程里；用线程池/后台任务，并用上层权限与业务锁串行化管理操作。写 `datasets/*.npz` 与 `feedback/*.joblib` 的是 `predict()` 和 active 的 `process()`（均有界：训练集按 `dataset_capacity`、反馈表每模型默认512；失败时预测降级，`training_saved`/`feedback_available` 反映结果）；`fine_tune` 只读取反馈表（传 `features=` 时甚至不读取）。
 
 ## 10. 版本兼容与变更管理
 
-- 当前 `version == "0.1.1"`（2026-12-28 新增自动转正/反馈微调属于**同版本向后兼容功能增量**；为兼容其他组现有的 `0.1.1` 精确版本断言而保留版本号，下一条破坏性变更会正式升版）。适配代码应读取 `model_layer.__version__` 并在日志里记录；需要探测新能力时优先检查方法/常量是否存在（`hasattr(manager,"fine_tune")`、`AUTO_PROMOTE_AFTER_SECONDS`）或 `ASSET_MANIFEST` 的 `feature_revision`，不要仅凭 `__version__` 判定。
+- 当前 `version == "0.3.0"`（2026-12-31）。这是**破坏性语义修订**：`readapt()` 不再只重算阈值，而是在当前滑动训练集（转正历史 + 运行时输入，FIFO 有界）上重新拟合森林；预测会把输入写入训练集；成果 format 4、registry schema 4；`ModelConfig` 新增 `dataset_capacity`。0.2.0 的模型级训练异常报告/纯正常值假设等语义保持不变，旧 format/schema 仍可读并迁移。适配代码应读取 `model_layer.__version__` 并在日志里记录；需要探测新能力时优先检查方法/常量是否存在（`hasattr(manager,"fine_tune")`、`AUTO_PROMOTE_AFTER_SECONDS`、`DEFAULT_DATASET_CAPACITY`）或字段是否存在，不要仅凭 `__version__` 判定。
 - 对外稳定表面见 `OWNERS.md`：顶层公开导出、`ModelManager` 公共方法、dataclass 字段/错误语义。以下划线开头的成员、内部 registry JSON 字段、joblib payload 结构属于本组内部，可随时调整。
 - 契约变更必须由模型层小组更新 `CHANGELOG.md`、`ASSET_MANIFEST.json`、相关 docs/tests 并升版后通知集成方。其他小组不要在自己的分支改本组源码；在自身目录写适配/临时 workaround，并把变更请求反馈。
 - 严格版本 `scikit-learn==1.9.1` 是契约的一部分。升级需模型层小组评估旧成果迁移/重存后发布，不要让各集成方各自升级。
@@ -531,21 +540,21 @@ from model_layer import (
 
 在报“已接入”前，用隔离的临时 `storage_dir` 跑过下列场景：
 
-- [ ] `import model_layer` 成功，`__version__ == "0.1.1"`、`REQUIRED_SKLEARN_VERSION == "1.9.1"`；
+- [ ] `import model_layer` 成功，`__version__ == "0.3.0"`、`REQUIRED_SKLEARN_VERSION == "1.9.1"`、`DEFAULT_DATASET_CAPACITY == 4096`；
 - [ ] 同一进程对同一 `storage_dir` 重复构造会得到 `ModelManagerAlreadyOpenError`；`close()` 后旧实例抛 `ModelManagerClosedError`，重新构造可成功；
 - [ ] 新签名调用 `process(sig, X_new)` 得到 `TrainingAccepted`，没有调用预测，也没有把未激活模型当 active；
 - [ ] 训练期 `predict` 被上层转换成明确响应（409/业务提示），不是 500 或假阴性；
 - [ ] 管理员授权正确：未授权不能 `promote`/`readapt`/`fallback`；`list_training_models` 仅管理员可见；
 - [ ] 积累足够样本后 `promote` 返回 `v1`；`predict` 返回 `PredictionBatch`，`sample_count` 与输入行数一致，`predictions[i]` 对应第 i 行；
-- [ ] `readapt` 返回版本 +1，`model_version`/`artifact_id` 同步更新；`readapt` 不会偷偷重训或追加预测样本；
+- [ ] `predict/process` 的输入进入滑动训练集（`ModelInfo.dataset_samples`/`pending_training_samples` 变化、`PredictionBatch.training_saved` 为 `true`、重启后仍在）；`readapt` 返回版本 +1、`model_version`/`artifact_id` 同步更新，且新成果 `history` 包含这些样本并确实重新拟合；`dataset_capacity` 达到上限后最旧样本被 FIFO 淘汰、旧 `train:` ID 不复用；
 - [ ] `fallback` 用实际 `.version`；`close()` 旧实例或进程重启后重新构造 `ModelManager`，仍加载回退后的版本；
 - [ ] 删除中间/当前成果后，`get_model()`/`list_models()` 返回实际就近版本和阈值；所有成果缺失时查询字段为空/`None`，预测类操作抛 `NoArtifactsError`，都有上层提示；
 - [ ] 上层完成健康度/告警映射，不会把 `anomaly_score` 当概率或重算阈值；
 - [ ] 多进程部署只有一个写者，`storage_dir` 在持久化数据卷，不提交运行时文件。
 - [ ] 用可控时钟验证：新模型在 24h 前仍 training、恰好 24h 后的下一次 `process`/`list_models`/`get_model`/初始化自动转 `v1` 且 `promotion_mode="auto_24h"`；`auto_promote_at` 正确；
-- [ ] 用可控时钟验证：训练期 `declare_training_error(sample_id=...)` 或 `features=` 后 `dataset_has_anomalies=true`、24h 到期仍自动转正、异常标签样本 `is_anomaly=true`；
+- [ ] 用可控时钟验证：训练期 `declare_training_error(signature)` 后 `dataset_has_anomalies=true`、`fit_mode="contains_anomalies"`、24h 到期仍自动转正；不报告时 `fit_mode="pure_normal"` 且全部训练样本判常、无逐样本标签；
 - [ ] 验证 `TrainingAccepted.sample_ids` 与 `PredictionRecord.sample_id` 能经 `to_dict()` 到前端；`fine_tune` 对“正常值报错”使该样本翻为正常、对“异常漏报”使该样本翻为异常；每次产生新版本、旧版本仍在；冲突反馈最新约束生效；
-- [ ] 验证 `fine_tune` 的 `sample_id` 在模型重启后仍在窗口内可用，超过 `feedback_capacity` 的旧 ID 抛 `UnknownSampleError`；`readapt` 保留反馈约束、fallback 恢复对应反馈快照。
+- [ ] 验证 `fine_tune` 的 `sample_id` 在模型重启后仍在窗口内可用，超过 `feedback_capacity` 的旧 ID 抛 `UnknownSampleError`；`readapt` 保留反馈约束并用新森林重评其分数、fallback 恢复对应反馈与训练集快照。
 - [ ] 删除 `feedback/*.joblib` 并重启后，新预测的 `sample_id` generation 改变，旧 ID 只能得到 `UnknownSampleError`；单批 > capacity 时该批所有回执 ID 仍可立即反馈。
 - [ ] 损坏 `feedback/*.joblib` 并重启后，`predict/process` 仍返回完整预测、`feedback_available=False` 且 `sample_id=None` 并发 RuntimeWarning；按预测回执 ID（`pred:...`）的 `fine_tune` 抛 `FeedbackStoreError`；训练样本 ID（`train:...`）与 `fine_tune(features=...)` 仍可用。
 

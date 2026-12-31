@@ -28,7 +28,7 @@
 ## 公开表面与私有细节
 
 - **公开**：`src/model_layer/__init__.py` 导出的 `ModelManager`、`ModelConfig`、状态/结果 dataclass、异常类型、`REQUIRED_SKLEARN_VERSION`；以及 `docs/LLM_INTEGRATION.md` 中列出的方法、状态、版本和错误语义。
-- **内部**：以下划线开头的属性/方法（如 `_entries`、`_runtime`、`_write_registry`、`_atomic_write_npy` 等）、`registry.json` 的内部字段布局、`artifacts/`/`training/` 的物理文件名。外部代码不应依赖它们；它们可能随版本改变。
+- **内部**：以下划线开头的属性/方法（如 `_entries`、`_runtime`、`_write_registry`、`_atomic_write_npy` 等）、`registry.json` 的内部字段布局、`artifacts/`/`datasets/`/`training/` 的物理文件名。外部代码不应依赖它们；它们可能随版本改变。
 
 ## 变更协议
 

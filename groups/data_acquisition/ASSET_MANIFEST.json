@@ -20,8 +20,8 @@
     {
       "asset": "model_layer",
       "root": "groups/model_layer",
-      "verified_version": "0.1.1",
-      "interface": "仅顶层公开 API：ModelManager.process / ModelManager.promote（仅 dev-promote）/ close；不导入私有成员、不读写内部 registry/artifacts/training",
+      "verified_version": "0.3.0",
+      "interface": "仅顶层公开 API：ModelManager.process / ModelManager.promote（仅 dev-promote）/ close；不导入私有成员、不读写内部 registry/artifacts/datasets/training",
       "integration_doc": "groups/model_layer/docs/LLM_INTEGRATION.md"
     }
   ],
@@ -41,7 +41,7 @@
   ],
   "version_compatibility": {
     "public_version": "0.1.0",
-    "reason_unchanged": "前端 0.2.0 与工单 0.1.0 的集成测试精确断言 data_acquisition.__version__ == 0.1.0；本次只增加预保存数据 profile、不改公开 API/签名。",
+    "reason_unchanged": "前端与工单的集成测试精确断言 data_acquisition.__version__ == 0.1.0；2026-12-31 仅新增随机异常生成函数/脚本与只读 has_annotations 属性，并调整无标注注入来源，公开版本保持 0.1.0。",
     "catalog_revision": "2026-12-28"
   },
   "python": {
@@ -56,8 +56,8 @@
       "numpy": ">=1.24.1"
     },
     "optional_integration": {
-      "model_layer": "0.1.1 (scikit-learn==1.9.1)",
-      "note": "模型层 0.1.1 是进程内公开 API；data_acquisition 不安装/升级 sklearn，不改模型组资产。"
+      "model_layer": "0.3.0 (scikit-learn==1.9.1)",
+      "note": "模型层 0.3.0 是进程内公开 API；data_acquisition 不安装/升级 sklearn，不改模型组资产。"
     },
     "optional_build_dependencies": {
       "pyarrow": ">=19 (verified 27.0.0 outside the project environment; only scripts/fetch_and_build.py needs it to read the two freezer Parquet extracts; runtime and wheel do not depend on it)"
@@ -119,11 +119,13 @@
     },
     "public_functions": [
       "prepare_profile",
+      "generate_random_anomaly",
       "compute_window_features",
       "fit_robust_scaler",
       "apply_robust_scaler",
       "impute_limited_gaps",
       "validate_interval",
+      "validate_synthetic_sigma",
       "default_dataset_dir",
       "default_state_dir",
       "read_service_state",
@@ -173,6 +175,7 @@
     "source_documentation": "groups/data_acquisition/docs/DATASET_SOURCES.md",
     "third_party_notices": "groups/data_acquisition/src/data_acquisition/datasets/THIRD_PARTY_NOTICES.md",
     "builder": "groups/data_acquisition/scripts/fetch_and_build.py",
+    "random_anomaly_generator": "groups/data_acquisition/scripts/generate_random_anomaly.py",
     "runtime_network_access": false,
     "catalog_revision": "2026-12-28",
     "profile_count": 5,
@@ -204,7 +207,7 @@
         "feature_dim": 136,
         "baseline_windows": 550,
         "source_anomaly_windows": 0,
-        "anomaly_injection_source": "synthetic_feature_shift",
+        "anomaly_injection_source": "random_generated_anomaly",
         "source": "UCI id=447, CC-BY-4.0; unlabeled reference cycles"
       },
       {
@@ -275,20 +278,21 @@
     "shared_architecture_guide": "ASSET_MANAGEMENT_FOR_LLM.md"
   },
   "verification": {
-    "last_audited_on": "2026-12-28",
+    "last_audited_on": "2026-12-31",
     "test_working_directory": "groups/data_acquisition",
     "test_command": "C:\\Users\\ffbzl\\miniconda3\\python.exe -X utf8 -m unittest discover -s tests -v",
-    "tests_passed": 48,
+    "tests_passed": 53,
     "tests_failed": 0,
-    "tests_seconds_approx": 13,
+    "tests_seconds_approx": 23,
     "test_modules": [
       "tests/test_datasets.py",
       "tests/test_features.py",
       "tests/test_engine.py",
       "tests/test_model_integration.py",
+      "tests/test_random_anomaly.py",
       "tests/test_service.py"
     ],
-    "real_model_layer_integration": "passed (model_layer 0.1.1, scikit-learn 1.9.1)",
+      "real_model_layer_integration": "passed (model_layer 0.3.0, scikit-learn 1.9.1)",
     "detached_background_process_and_cli": "passed",
     "wheel_build_and_isolated_import_with_datasets": "passed (lab_equipment_data_acquisition-0.1.0-py3-none-any.whl, 2,246,481 bytes; wheel contains all 5 coarse snapshots; isolated import listed 5 profiles and loaded 806016/806269 with expected dimensions/window counts)",
     "builder_rebuild": "passed on 2026-12-28 with pyarrow 27.0.0 outside the project environment; five coarse SHA-256 values reproduced; cached sources and new parquet files checksum-verified",

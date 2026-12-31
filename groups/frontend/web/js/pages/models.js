@@ -16,6 +16,12 @@ function metricTile(label, value, extraClass = "") {
   return `<div class="metric-tile"><span>${escapeHtml(label)}</span><strong class="${extraClass}">${escapeHtml(value)}</strong></div>`;
 }
 
+function fitModeLabel(mode) {
+  if (mode === "pure_normal") return "训练例为纯正常值";
+  if (mode === "contains_anomalies") return "训练例中有异常值";
+  return "旧版成果（含异常值假设）";
+}
+
 function detailSkeleton() {
   return `<div class="detail-skeleton">
     <div class="skeleton" style="width:38%;height:14px"></div>
@@ -49,7 +55,7 @@ export async function mountModels(container, ctx) {
       <div>
         <p class="eyebrow">MODELS &amp; THRESHOLDS</p>
         <h1>模型管理</h1>
-        <p class="page-subtitle">查看设备-模型表、转正或等待训练模型自动转正、只重算阈值地再适应，或在现存成果之间切换；管理员可通过事件反馈微调阈值。</p>
+        <p class="page-subtitle">查看设备-模型表、报告训练期设备异常、转正或等待训练模型自动转正、基于最新滑动训练集再适应（重新训练），或在现存成果之间切换；管理员可通过事件反馈微调阈值。</p>
       </div>
       <div class="page-actions">
         <button type="button" class="btn btn-secondary" data-action="refresh-models">${icon("refresh", { size: 16 })}刷新模型</button>
@@ -204,17 +210,19 @@ export async function mountModels(container, ctx) {
     const currentVersion = active && !missing ? model.active_version : null;
     const otherVersions = artifacts.filter((artifact) => artifact.version !== currentVersion);
     const currentArtifact = artifacts.find((artifact) => artifact.version === currentVersion);
-    const sampleLabel = active ? "校准样本" : "训练样本";
+    const sampleLabel = active ? "滑动训练集" : "训练样本";
     const sampleValue = active
-      ? currentArtifact
-        ? formatNumber(currentArtifact.training_samples)
-        : "—"
+      ? formatNumber(model.dataset_samples ?? 0)
       : formatNumber(model.training_samples);
     const config = model.config || {};
-    const configText = `n_estimators=${config.n_estimators ?? "—"} · 初始污染率=${(Number(config.contamination ?? 0) * 100).toFixed(2).replace(/\.00$/, "")}% · random_state=${config.random_state ?? "None"}`;
-    const trainingAnomalyCount = Number(model.training_anomaly_count || 0);
+    const configText = `n_estimators=${config.n_estimators ?? "—"} · 初始污染率=${(Number(config.contamination ?? 0) * 100).toFixed(2).replace(/\.00$/, "")}% · random_state=${config.random_state ?? "None"} · training set capacity=${config.dataset_capacity ?? model.dataset_capacity ?? "—"}`;
+    const datasetCapacity = Number(model.dataset_capacity || 0);
+    const datasetSamples = Number(model.dataset_samples || 0);
+    const datasetEvicted = Number(model.dataset_evicted || 0);
+    const pendingTraining = Number(model.pending_training_samples || 0);
     const feedbackCount = Number(model.feedback_count || 0);
-    const datasetHasAnomalies = Boolean(model.dataset_has_anomalies) || trainingAnomalyCount > 0;
+    const datasetHasAnomalies = Boolean(model.dataset_has_anomalies);
+    const fitModeText = fitModeLabel(model.fit_mode);
     const autoPromoteAt = model.auto_promote_at || "";
     const autoRemaining = formatRemainingSeconds(model.auto_promote_remaining_seconds);
     const modeLabel = promotionModeLabel(model.promotion_mode);
@@ -224,7 +232,7 @@ export async function mountModels(container, ctx) {
 
     let actions = "";
     if (active && !missing && canReadapt) {
-      actions += `<button type="button" class="btn btn-primary" data-model-action="readapt">${icon("sliders", { size: 16 })}再适应阈值</button>`;
+      actions += `<button type="button" class="btn btn-primary" data-model-action="readapt">${icon("sliders", { size: 16 })}再适应（重新训练）</button>`;
     }
     if (active && !missing && canFallback && otherVersions.length) {
       actions += `<button type="button" class="btn btn-secondary" data-model-action="fallback">${icon("rotate", { size: 16 })}切换版本</button>`;
@@ -232,7 +240,10 @@ export async function mountModels(container, ctx) {
     if (!active && canPromote) {
       actions += `<button type="button" class="btn btn-primary" data-model-action="promote">${icon("zap", { size: 16 })}转正并生成 v1</button>`;
     }
-    if (!canPromote && !canReadapt && !canFallback) {
+    if (!active && canTrainingAnomaly && !datasetHasAnomalies) {
+      actions += `<button type="button" class="btn btn-secondary" data-model-action="report-training-error">${icon("alert", { size: 16 })}报告训练期异常</button>`;
+    }
+    if (!canPromote && !canReadapt && !canFallback && !(!active && canTrainingAnomaly && !datasetHasAnomalies)) {
       actions = `<span class="readonly-pill">${icon("eye", { size: 15 })}只读访问</span>`;
     }
 
@@ -243,7 +254,7 @@ export async function mountModels(container, ctx) {
         <div><strong>模型仍在训练期</strong><span>它只接收并累积训练样本，不产生对外预测，也不存在可回退的版本成果。管理员可提前手动转正；${autoDeadlineCopy}</span></div>
       </div>`;
       if (canTrainingAnomaly) {
-        stateNote += `<div class="callout callout-info detail-callout"><span class="callout-icon">${icon("info", { size: 17 })}</span><div><strong>训练期手动报错</strong><span>可在“数据接入”或“监测分析”的事件明细中，对一条训练回执点击“手动报错”。标为异常的样本会在转正时参与阈值校准；手动报错不会暂停或重置 24 小时自动转正期限，重复声明同一条样本是幂等的。</span></div></div>`;
+        stateNote += `<div class="callout callout-info detail-callout"><span class="callout-icon">${icon("info", { size: 17 })}</span><div><strong>训练期异常报告</strong><span>若训练期设备出现过异常，可点击“报告训练期异常”（也可在“数据接入”或“监测分析”的训练回执上操作）。该报告是模型级的：不选择、不标记具体异常样本；报告后转正拟合按“训练例中有异常值”处理，未报告则按“训练例为纯正常值”处理。报告不会暂停或重置 24 小时自动转正期限，重复报告是幂等的。</span></div></div>`;
       }
     } else if (missing) {
       stateNote = `<div class="callout callout-danger detail-callout">
@@ -253,13 +264,13 @@ export async function mountModels(container, ctx) {
     } else {
       stateNote = `<div class="callout callout-success detail-callout">
         <span class="callout-icon">${icon("checkCircle", { size: 17 })}</span>
-        <div><strong>运行中 · 正在使用 v${escapeHtml(currentVersion)}</strong><span>成果来源：${escapeHtml(modeLabel)}。再适应与模型反馈都只调整阈值，不重新拟合孤立森林；每次调用都会保存一个递增版本，旧成果不会被主动删除。回退只切换当前激活指针，不消费新版本号。${canFineTune ? "管理员可在“数据接入”或“监测分析”的事件明细中提交正常值报错或异常漏报。" : ""}</span></div>
+        <div><strong>运行中 · 正在使用 v${escapeHtml(currentVersion)}</strong><span>成果来源：${escapeHtml(modeLabel)}。运行期每次预测的输入都会进入滑动训练集（当前 ${escapeHtml(formatNumber(datasetSamples))} / ${escapeHtml(formatNumber(datasetCapacity))} 条，已淘汰 ${escapeHtml(formatNumber(datasetEvicted))} 条，待再训练 ${escapeHtml(formatNumber(pendingTraining))} 条）；再适应会在最新训练集上重新拟合森林并保存递增版本，反馈微调仍只调整阈值。回退会同时恢复所选成果的训练集快照，不消费新版本号。${canFineTune ? "管理员可在“数据接入”或“监测分析”的事件明细中提交正常值报错或异常漏报。" : ""}</span></div>
       </div>`;
     }
 
     const artifactsMarkup = artifacts.length
       ? `<div class="table-wrap artifact-table"><table class="data-table">
-          <thead><tr><th>版本</th><th>阈值</th><th>污染率</th><th>训练样本</th><th>标签 / 反馈</th><th>创建时间</th><th>操作</th></tr></thead>
+          <thead><tr><th>版本</th><th>阈值</th><th>污染率</th><th>训练样本</th><th>拟合依据 / 反馈</th><th>创建时间</th><th>操作</th></tr></thead>
           <tbody>
             ${artifacts
               .map((artifact) => {
@@ -269,7 +280,7 @@ export async function mountModels(container, ctx) {
                   <td><span class="cell-mono">${escapeHtml(formatScore(artifact.threshold))}</span></td>
                   <td><span class="cell-mono">${escapeHtml(formatPercent(artifact.contamination, 2))}</span></td>
                   <td><span class="cell-mono">${escapeHtml(formatNumber(artifact.training_samples))}</span></td>
-                  <td><div class="cell-sub">异常标签 ${escapeHtml(formatNumber(artifact.training_anomaly_count || 0))} · 反馈 ${escapeHtml(formatNumber(artifact.feedback_count || 0))}</div></td>
+                  <td><div class="cell-sub">${escapeHtml(fitModeLabel(artifact.fit_mode))} · 反馈 ${escapeHtml(formatNumber(artifact.feedback_count || 0))}</div></td>
                   <td><span class="cell-mono">${escapeHtml(formatDateTime(artifact.created_at))}</span></td>
                   <td>${
                     current
@@ -292,7 +303,7 @@ export async function mountModels(container, ctx) {
           <div class="detail-tags">
             <span class="badge badge-${info.tone}">${escapeHtml(info.label)}</span>
             ${missing ? `<span class="badge badge-danger">成果缺失</span>` : ""}
-            ${datasetHasAnomalies ? `<span class="badge badge-warning">含手动异常标签</span>` : ""}
+            ${datasetHasAnomalies ? `<span class="badge badge-warning">训练期已报告异常</span>` : ""}
             ${feedbackCount > 0 ? `<span class="badge badge-info">反馈 ${escapeHtml(feedbackCount)}</span>` : ""}
             ${active && model.promotion_mode ? `<span class="badge badge-neutral">${escapeHtml(modeLabel)}</span>` : ""}
             ${!active && autoPromoteAt ? `<span class="badge badge-info">24 小时自动转正</span>` : ""}
@@ -308,6 +319,7 @@ export async function mountModels(container, ctx) {
       <div class="metric-grid">
         ${metricTile("特征维度", model.feature_dim ? `${model.feature_dim} 维` : "—")}
         ${metricTile(sampleLabel, sampleValue)}
+        ${metricTile("拟合依据", fitModeText)}
         ${metricTile("当前激活版本", currentVersion ? `v${currentVersion}` : "—")}
         ${metricTile("当前异常阈值", formatScore(model.threshold))}
         ${metricTile("当前污染率", formatPercent(model.contamination, 2))}
@@ -322,7 +334,7 @@ export async function mountModels(container, ctx) {
       <div class="model-info-grid">
         <div class="info-note"><span class="info-label">创建配置</span><p>${escapeHtml(configText)}</p></div>
         <div class="info-note"><span class="info-label">自动转正与来源</span><p>${active ? `转正来源：${escapeHtml(modeLabel)}${model.promotion_mode === "auto_24h" && autoPromoteAt ? `；自动转正期限 ${escapeHtml(formatDateTime(autoPromoteAt))}（仅用于溯源，不会再次触发）` : ""}` : `自动转正期限：${autoPromoteAt ? escapeHtml(formatDateTime(autoPromoteAt)) : "—"}（约剩余 ${escapeHtml(autoRemaining)}）`}</p></div>
-        <div class="info-note"><span class="info-label">异常标签与反馈</span><p>训练异常标签 ${escapeHtml(formatNumber(trainingAnomalyCount))} 条 · 数据集${datasetHasAnomalies ? "已声明含异常" : "未声明异常"} · 当前成果反馈 ${escapeHtml(formatNumber(feedbackCount))} 条</p></div>
+        <div class="info-note"><span class="info-label">训练期异常声明与反馈</span><p>训练期异常报告：${datasetHasAnomalies ? "已报告" : "未报告"} · 转正拟合依据：${escapeHtml(fitModeText)} · 当前成果反馈 ${escapeHtml(formatNumber(feedbackCount))} 条 · 滑动训练集 ${escapeHtml(formatNumber(datasetSamples))}/${escapeHtml(formatNumber(datasetCapacity))}（累计淘汰 ${escapeHtml(formatNumber(datasetEvicted))}，待再训练 ${escapeHtml(formatNumber(pendingTraining))}）</p></div>
         <div class="info-note"><span class="info-label">原始结果语义</span><p><code>anomaly_score</code> 可能为负，不是概率；判异使用模型返回的 <code>is_anomaly</code> 与对应版本的阈值。</p></div>
       </div>`;
   }
@@ -394,6 +406,9 @@ export async function mountModels(container, ctx) {
   }
 
   async function promoteModel(model) {
+    const fitBasis = model.dataset_has_anomalies
+      ? "训练例中有异常值（管理员已报告训练期异常）：仍用全部训练样本拟合森林，并按配置的污染率以历史分数高分位计算阈值。"
+      : "训练例为纯正常值（未报告训练期异常）：阈值严格高于全部训练样本分数，训练样本全部判为正常。";
     await actionDialog({
       title: "转正模型",
       eyebrow: "LIFECYCLE · TRAINING → ACTIVE",
@@ -402,7 +417,7 @@ export async function mountModels(container, ctx) {
           <strong>${escapeHtml(model.signature)}</strong>
           <span class="summary-meta">${escapeHtml(model.feature_dim || "—")} 维特征 · 已累积 ${escapeHtml(model.training_samples)} 个样本</span>
         </div>
-        <p class="dialog-text">转正会用当前训练样本拟合一次孤立森林，并按初始污染率计算阈值，生成首份成果 <code>v1</code>。转正后模型立即参与数据获取进程的后续预测，不能主动降回训练期。</p>
+        <p class="dialog-text">转正会用当前训练样本拟合一次孤立森林，拟合依据为${escapeHtml(fitBasis)}转正后生成首份成果 <code>v1</code>，模型立即参与数据获取进程的后续预测，不能主动降回训练期。</p>
         <div class="callout callout-warning"><span class="callout-icon">${icon("alert", { size: 16 })}</span><div><span>模型层不判断样本是否充分。请先确认当前设备已积累足够的历史数据，再执行此操作。</span></div></div>`,
       confirmLabel: "转正并生成 v1",
       onConfirm: async () => {
@@ -418,11 +433,42 @@ export async function mountModels(container, ctx) {
     });
   }
 
+  async function reportTrainingError(model) {
+    await actionDialog({
+      title: "报告训练期设备异常",
+      eyebrow: "TRAINING ERROR · MODEL-LEVEL REPORT",
+      body: `<div class="dialog-summary">
+          <span class="summary-label">设备签名</span>
+          <strong>${escapeHtml(model.signature)}</strong>
+          <span class="summary-meta">已累积 ${escapeHtml(model.training_samples)} 个训练样本</span>
+        </div>
+        <p class="dialog-text">该报告是模型级的：不选择、不标记任何具体异常样本，也不追加或改写训练数据。报告后，转正拟合将基于“训练例中有异常值”，按配置的污染率以历史分数高分位计算初始阈值；未报告时按“训练例为纯正常值”处理。</p>
+        <div class="callout callout-warning"><span class="callout-icon">${icon("alert", { size: 16 })}</span><div><span>仅训练期可报告；不会暂停或重置 24 小时自动转正期限。重复报告是幂等的。</span></div></div>`,
+      confirmLabel: "报告训练期异常",
+      onConfirm: async () => {
+        const response = await api("/api/models/training-errors", {
+          method: "POST",
+          body: { signature: model.signature },
+          csrf: true,
+        });
+        const result = response.result || {};
+        toast(
+          result.newly_reported
+            ? "已报告训练期异常：转正拟合将按训练样本含异常值处理"
+            : "此前已报告训练期异常（幂等）",
+          result.newly_reported ? "success" : "info",
+        );
+        await refreshModels();
+        return response;
+      },
+    });
+  }
+
   async function readaptModel(model) {
     const current = Number(model.contamination ?? model.config?.contamination ?? 0.05);
     await actionDialog({
-      title: "再适应阈值",
-      eyebrow: "THRESHOLD ONLY · NO REFIT",
+      title: "再适应（重新训练）",
+      eyebrow: "REFIT ON LATEST TRAINING SET",
       body: `<div class="dialog-summary">
           <span class="summary-label">设备签名</span>
           <strong>${escapeHtml(model.signature)}</strong>
@@ -431,23 +477,29 @@ export async function mountModels(container, ctx) {
         <div class="form-field">
           <label class="field-label" for="readapt-contamination">本次污染率 contamination</label>
           <input class="field-input" id="readapt-contamination" type="number" min="0.001" max="0.5" step="0.001" value="${escapeHtml(current)}" inputmode="decimal" autocomplete="off">
-          <span class="field-hint">必须在 (0, 0.5] 内。显式传入的值只保存到新成果，旧成果的污染率不会被改写。</span>
+          <span class="field-hint">必须在 (0, 0.5] 内。当前按“${escapeHtml(fitModeLabel(model.fit_mode))}”拟合；不改变污染率时保持当前拟合假设。显式传入新的污染率会按“训练例中有异常值”的分位假设重新训练与校准阈值。显式传入的值只保存到新成果，旧成果的污染率不会被改写。</span>
         </div>
-        <p class="dialog-text">再适应只使用当前成果保存的校准历史重新计算阈值，不重新拟合孤立森林，也不把预测样本加入校准历史。每次调用都会保存一个版本号更大的新成果并设为激活版本。</p>`,
-      confirmLabel: "计算阈值并保存新版本",
+        <p class="dialog-text">再适应会在最新滑动训练集（当前激活成果的历史快照 + 激活后运行时输入，超过容量后先进先出淘汰）上重新拟合孤立森林、重算阈值并重评反馈，然后保存一个版本号更大的新成果并设为激活版本。当前滑动训练集 ${escapeHtml(formatNumber(datasetSamples))}/${escapeHtml(formatNumber(datasetCapacity))} 条，其中 ${escapeHtml(formatNumber(pendingTraining))} 条尚未参与训练。</p>`,
+      confirmLabel: "重新训练并保存新版本",
       onConfirm: async (bodyEl) => {
         const input = bodyEl.querySelector("#readapt-contamination");
         const value = Number(input?.value);
         if (!Number.isFinite(value) || value <= 0 || value > 0.5) {
           throw new Error("污染率必须在 (0, 0.5] 内，例如 0.05 或 0.1");
         }
+        const body = { signature: model.signature };
+        // 纯正常拟合下，仅点击再适应而不改变污染率时保持纯正常假设；
+        // 只有用户显式改变污染率，才切换到“训练例中有异常值”的分位校准。
+        if (!(model.fit_mode === "pure_normal" && value === current)) {
+          body.contamination = value;
+        }
         const response = await api("/api/models/readapt", {
           method: "POST",
-          body: { signature: model.signature, contamination: value },
+          body,
           csrf: true,
         });
         const activation = response.activation;
-        toast(`阈值已再适应：v${activation.previous_version ?? "—"} → v${activation.version}`, "success");
+        toast(`再适应完成：v${activation.previous_version ?? "—"} → v${activation.version}`, "success");
         await refreshModels();
         return response;
       },
@@ -542,6 +594,7 @@ export async function mountModels(container, ctx) {
     if (actionButton && state.detail?.model) {
       const model = state.detail.model;
       if (actionButton.dataset.modelAction === "promote") await promoteModel(model);
+      else if (actionButton.dataset.modelAction === "report-training-error") await reportTrainingError(model);
       else if (actionButton.dataset.modelAction === "readapt") await readaptModel(model);
       else if (actionButton.dataset.modelAction === "fallback") await fallbackModel(model);
       return;

@@ -1,5 +1,6 @@
 import { api } from "../api.js";
 import { icon } from "../icons.js";
+import { handleModelFeedbackClick } from "../model_feedback.js";
 import {
   actionDialog,
   emptyState,
@@ -164,6 +165,7 @@ export async function mountWorkOrders(container, ctx) {
     code ??
     "—";
   const can = (permission) => Boolean(st.meta?.permissions?.includes(permission));
+  const canModelFeedback = ctx.can("models.fine_tune");
   const badge = badgeMarkup;
   const isMaintenance = () => ctx.user.role === "maintenance";
   const isRegisteredTechnician = () =>
@@ -472,7 +474,20 @@ export async function mountWorkOrders(container, ctx) {
     const orderButton = alert.work_order_id
       ? `<button type="button" class="btn btn-sm btn-ghost" data-open-order="${escapeHtml(alert.work_order_id)}">${icon("wrench", { size: 14 })}查看工单 ${escapeHtml(alert.work_order_id)}</button>`
       : "";
-    return `${view}${actions}${orderButton}`;
+    return `${view}${alertModelFeedbackButtonHtml(alert)}${actions}${orderButton}`;
+  }
+
+  function alertModelFeedbackButtonHtml(alert) {
+    if (!canModelFeedback) return "";
+    const reference = alert.model_feedback;
+    if (reference?.available && typeof reference.sample_id === "string" && reference.sample_id) {
+      const score =
+        reference.anomaly_score !== null && reference.anomaly_score !== undefined
+          ? reference.anomaly_score
+          : alert.latest_score;
+      return `<button type="button" class="btn btn-sm btn-secondary model-feedback-button alert-model-feedback-button" data-alert-model-feedback="${escapeHtml(alert.id)}" data-model-feedback="false_positive" data-signature="${escapeHtml(reference.signature || alert.device_signature)}" data-sample-id="${escapeHtml(reference.sample_id)}" data-score="${escapeHtml(score)}" data-is-anomaly="true" title="将触发本告警的模型样本报告为正常值误报；只调整阈值并生成新模型版本，不改变告警状态">${icon("alert", { size: 14 })}报告误判</button>`;
+    }
+    return `<button type="button" class="btn btn-sm btn-ghost model-feedback-button alert-model-feedback-button" data-alert-model-feedback="${escapeHtml(alert.id)}" disabled title="该告警的模型样本引用已不可用（预测已过期或模型存储已重置）；新的判异观测到达后可再次快捷反馈">${icon("alert", { size: 14 })}暂无可反馈样本</button>`;
   }
 
   function alertCardHtml(alert) {
@@ -651,6 +666,16 @@ export async function mountWorkOrders(container, ctx) {
       const footer = modal.footerEl;
       footer.innerHTML = `${alertActionButtonsHtml(alert, { showView: false })}<button type="button" class="btn btn-ghost" data-wo-detail-close>关闭</button>`;
       footer.addEventListener("click", async (event) => {
+        if (
+          await handleModelFeedbackClick(event, ctx, {
+            onChanged: async () => {
+              modal.close();
+              await refreshAfterChange();
+            },
+          })
+        ) {
+          return;
+        }
         const closeButton = event.target.closest("[data-wo-detail-close]");
         if (closeButton) {
           modal.close();
@@ -1329,6 +1354,7 @@ export async function mountWorkOrders(container, ctx) {
   }
 
   async function onClick(event) {
+    if (await handleModelFeedbackClick(event, ctx, { onChanged: refreshAfterChange })) return;
     const tabButton = event.target.closest("[data-wo-tab]");
     if (tabButton) {
       if (!st.meta) return;
